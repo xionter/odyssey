@@ -114,7 +114,7 @@ func (r *PostgresRepository) SaveSamples(ctx context.Context, runID uuid.UUID, s
 		rows[i] = []any{
 			runID, sample.IntervalStart, sample.IntervalSeconds, sample.NumTransactions,
 			sample.LatencySumUS, sample.LatencySumSqUS, sample.LatencyMinUS, sample.LatencyMaxUS,
-			sample.TPS, sample.LatencyAvgMS, sample.LatencyStddevMS,
+			sample.TPS, sample.LatencyAvgMS, sample.LatencyStddevMS, sample.FailedTransactions,
 		}
 	}
 	_, err = tx.CopyFrom(

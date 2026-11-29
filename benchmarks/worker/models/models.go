@@ -27,8 +27,9 @@ type BenchmarkRun struct {
 type BenchmarkSample struct {
 	IntervalStart time.Time
 
-	IntervalSeconds float64
-	NumTransactions int64
+	IntervalSeconds    float64
+	NumTransactions    int64
+	FailedTransactions int64
 
 	LatencySumUS   int64
 	LatencySumSqUS int64

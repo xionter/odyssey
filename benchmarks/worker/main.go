@@ -121,6 +121,10 @@ func main() {
 		failRun(repository, runID, err)
 		fatal(err)
 	}
+	if err := parser.ValidateOutput(parsed, time.Duration(*duration)*time.Second); err != nil {
+		failRun(repository, runID, err)
+		fatal(err)
+	}
 	if err := repository.CompleteRun(ctx, runID, time.Now().UTC()); err != nil {
 		fatal(err)
 	}

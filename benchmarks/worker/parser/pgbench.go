@@ -15,9 +15,9 @@ import (
 )
 
 type PgbenchOutput struct {
-	TotalTransactions *int64
 	Version           string
 	Samples           []models.BenchmarkSample
+	TotalTransactions *int64
 }
 
 const maxScannerTokenSize = 1024 * 1024
@@ -38,7 +38,6 @@ func ParsePgbenchOutput(r io.Reader, runStart time.Time) (PgbenchOutput, error) 
 	result := PgbenchOutput{Samples: make([]models.BenchmarkSample, 0)}
 	lineNumber := 0
 	var previousElapsed float64
-	var totalTransactions *int64
 	for scanner.Scan() {
 		lineNumber++
 		line := strings.TrimSpace(scanner.Text())
@@ -54,7 +53,7 @@ func ParsePgbenchOutput(r io.Reader, runStart time.Time) (PgbenchOutput, error) 
 			if err != nil {
 				return PgbenchOutput{}, fmt.Errorf("parse pgbench output: line %d: invalid total transaction count %q", lineNumber, matches[1])
 			}
-			totalTransactions = &value
+			result.TotalTransactions = &value
 			continue
 		}
 		matches := progressLine.FindStringSubmatch(line)
@@ -84,9 +83,7 @@ func ParsePgbenchOutput(r io.Reader, runStart time.Time) (PgbenchOutput, error) 
 		if err != nil {
 			return PgbenchOutput{}, fmt.Errorf("parse pgbench output: line %d: invalid failed transaction count %q", lineNumber, matches[5])
 		}
-		if failed != 0 {
-			return PgbenchOutput{}, fmt.Errorf("parse pgbench output: line %d: %d failed transactions are not supported by the sample model", lineNumber, failed)
-		}
+
 		if len(result.Samples) > 0 && elapsed <= previousElapsed {
 			return PgbenchOutput{}, fmt.Errorf("parse pgbench output: line %d: elapsed time is not increasing", lineNumber)
 		}
@@ -114,16 +111,17 @@ func ParsePgbenchOutput(r io.Reader, runStart time.Time) (PgbenchOutput, error) 
 		latencySumSq := int64(math.Round(latencySumSqFloat))
 		intervalStart := runStart.Add(time.Duration((elapsed - actualInterval) * float64(time.Second)))
 		result.Samples = append(result.Samples, models.BenchmarkSample{
-			IntervalStart:   intervalStart,
-			IntervalSeconds: actualInterval,
-			NumTransactions: transactions,
-			LatencySumUS:    latencySum,
-			LatencySumSqUS:  latencySumSq,
-			LatencyMinUS:    nil,
-			LatencyMaxUS:    nil,
-			TPS:             tps,
-			LatencyAvgMS:    float64Pointer(averageMS),
-			LatencyStddevMS: float64Pointer(stddevMS),
+			IntervalStart:      intervalStart,
+			IntervalSeconds:    actualInterval,
+			NumTransactions:    transactions,
+			FailedTransactions: failed,
+			LatencySumUS:       latencySum,
+			LatencySumSqUS:     latencySumSq,
+			LatencyMinUS:       nil,
+			LatencyMaxUS:       nil,
+			TPS:                tps,
+			LatencyAvgMS:       float64Pointer(averageMS),
+			LatencyStddevMS:    float64Pointer(stddevMS),
 		})
 		previousElapsed = elapsed
 	}
@@ -133,27 +131,44 @@ func ParsePgbenchOutput(r io.Reader, runStart time.Time) (PgbenchOutput, error) 
 	if len(result.Samples) == 0 {
 		return PgbenchOutput{}, fmt.Errorf("parse pgbench output: no progress lines found")
 	}
-	if totalTransactions != nil {
-		var parsedTransactions int64
-		for _, sample := range result.Samples {
-			parsedTransactions += sample.NumTransactions
+
+	return result, nil
+}
+
+func ValidateOutput(output PgbenchOutput, duration time.Duration) error {
+	if strings.TrimSpace(output.Version) == "" {
+		return fmt.Errorf("validate pgbench output: missing version")
+	}
+	if len(output.Samples) == 0 {
+		return fmt.Errorf("validate pgbench output: no samples")
+	}
+	if output.TotalTransactions == nil {
+		return fmt.Errorf("validate pgbench output: missing final transaction count")
+	}
+	if duration <= 0 {
+		return fmt.Errorf("validate pgbench output: expected duration must be positive")
+	}
+	var elapsed float64
+	for i, sample := range output.Samples {
+		if sample.IntervalSeconds <= 0 || math.IsNaN(sample.IntervalSeconds) || math.IsInf(sample.IntervalSeconds, 0) {
+			return fmt.Errorf("validate pgbench output: sample %d: invalid interval", i+1)
 		}
-		delta := *totalTransactions - parsedTransactions
-		last := &result.Samples[len(result.Samples)-1]
-		if last.NumTransactions+delta < 0 {
-			return PgbenchOutput{}, fmt.Errorf("parse pgbench output: final transaction count is lower than progress totals")
+		elapsed += sample.IntervalSeconds
+		if sample.FailedTransactions != 0 {
+			return fmt.Errorf("validate pgbench output: sample %d: %d failed transactions", i+1, sample.FailedTransactions)
 		}
-		last.NumTransactions += delta
-		last.TPS = float64(last.NumTransactions) / last.IntervalSeconds
-		if last.LatencyAvgMS != nil && last.LatencyStddevMS != nil {
-			meanUS := *last.LatencyAvgMS * 1000
-			stddevUS := *last.LatencyStddevMS * 1000
-			last.LatencySumUS = int64(math.Round(meanUS * float64(last.NumTransactions)))
-			last.LatencySumSqUS = int64(math.Round((meanUS*meanUS + stddevUS*stddevUS) * float64(last.NumTransactions)))
+		if sample.NumTransactions < 0 {
+			return fmt.Errorf("validate pgbench output: sample %d: negative transaction count", i+1)
 		}
 	}
-	result.TotalTransactions = totalTransactions
-	return result, nil
+	if *output.TotalTransactions <= 0 {
+		return fmt.Errorf("validate pgbench output: no successful transactions")
+	}
+	tolerance := math.Max(1, duration.Seconds()*0.1)
+	if math.Abs(elapsed-duration.Seconds()) > tolerance {
+		return fmt.Errorf("validate pgbench output: duration %.3fs differs from expected %s by more than %.3fs", elapsed, duration, tolerance)
+	}
+	return nil
 }
 
 func ParsePgbenchOutputFile(path string, runStart time.Time) (PgbenchOutput, error) {

@@ -42,4 +42,5 @@ var benchmarkSampleColumns = []string{
 	"tps",
 	"latency_avg_ms",
 	"latency_stddev_ms",
+	"failed_transactions",
 }
