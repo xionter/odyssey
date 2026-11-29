@@ -1,11 +1,12 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"flag"
 	"fmt"
+
 	"os"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -14,7 +15,6 @@ import (
 
 	workerapi "github.com/yandex/odyssey/benchmarks/worker/api"
 	"github.com/yandex/odyssey/benchmarks/worker/internal/client"
-	"github.com/yandex/odyssey/benchmarks/worker/models"
 	"github.com/yandex/odyssey/benchmarks/worker/parser"
 	"github.com/yandex/odyssey/benchmarks/worker/storage"
 )
@@ -25,6 +25,10 @@ func main() {
 	inputPath := flag.String("input", "", "pgbench output file for local file mode")
 	databaseURL := flag.String("database-url", os.Getenv("RESULTS_DATABASE_URL"), "results database URL")
 	scenario := flag.String("scenario", "pgbench", "benchmark scenario name")
+	environment := flag.String("environment", "", "benchmark environment identifier")
+	odysseyConfig := flag.String("odyssey-config", "", "effective Odyssey configuration snapshot")
+	postgresConfig := flag.String("postgres-config", "", "effective PostgreSQL configuration snapshot")
+	startTime := flag.String("started-at", "", "measurement start in RFC3339Nano for file import")
 	commitHash := flag.String("commit-hash", "", "tested commit hash")
 	agentAddr := flag.String("agent", "", "load generator gRPC address")
 	host := flag.String("host", "127.0.0.1", "Odyssey host")
@@ -47,6 +51,23 @@ func main() {
 		fatal(fmt.Errorf("-db and -user are required in gRPC mode"))
 	}
 
+	run, err := readRun(*commitHash, *environment, *odysseyConfig, *postgresConfig)
+	if err != nil {
+		fatal(err)
+	}
+	if *scenario != "pgbench" {
+		fatal(fmt.Errorf("only pgbench is supported"))
+	}
+	if *duration == 0 || *duration > 86400 {
+		fatal(fmt.Errorf("duration must be between 1 and 86400"))
+	}
+	var fileStart time.Time
+	if *agentAddr == "" {
+		fileStart, err = time.Parse(time.RFC3339Nano, *startTime)
+		if err != nil {
+			fatal(fmt.Errorf("file import requires -started-at in RFC3339Nano: %w", err))
+		}
+	}
 	ctx := context.Background()
 	repository, err := storage.New(ctx, *databaseURL)
 	if err != nil {
@@ -56,20 +77,15 @@ func main() {
 
 	runID := uuid.New()
 	startedAt := time.Now().UTC()
-	run := models.BenchmarkRun{
-		ID:         runID,
-		Scenario:   *scenario,
-		Status:     "running",
-		StartedAt:  &startedAt,
-		CommitHash: stringPointer(*commitHash),
-		PgbenchArgs: map[string]any{
-			"clients":  *clients,
-			"duration": *duration,
-			"progress": *progress,
-			"host":     *host,
-			"port":     *port,
-			"db":       *db,
-		},
+
+	run.ID = runID
+	run.Scenario = *scenario
+	run.Status = "running"
+	run.StartedAt = &startedAt
+	run.PgbenchArgs = map[string]any{
+		"clients": *clients, "duration": *duration, "progress": *progress,
+		"host": *host, "port": *port, "db": *db, "user": *user,
+		"warmup_seconds": 0, "protocol": "simple", "workload": "tpcb-like",
 	}
 	if err := repository.CreateRun(ctx, run); err != nil {
 		fatal(err)
@@ -88,16 +104,19 @@ func main() {
 			Duration:     uint32(*duration),
 			Progress:     uint32(*progress),
 			PollInterval: *poll,
-		}, startedAt)
+		})
 	} else {
-		parsed, err = parser.ParsePgbenchOutputFile(*inputPath, startedAt)
+		parsed, err = parser.ParsePgbenchOutputFile(*inputPath, fileStart)
 	}
 	if err != nil {
 		failRun(repository, runID, err)
 		fatal(err)
 	}
 
-	run.PgbenchVersion = stringPointer(parsed.Version)
+	if err := repository.SaveRunInfo(ctx, runID, parsed.Version, parsed.Samples[0].IntervalStart, parsed.TotalTransactions); err != nil {
+		failRun(repository, runID, err)
+		fatal(err)
+	}
 	if err := repository.SaveSamples(ctx, runID, parsed.Samples); err != nil {
 		failRun(repository, runID, err)
 		fatal(err)
@@ -108,7 +127,7 @@ func main() {
 	fmt.Printf("saved benchmark run %s: %d samples\n", runID, len(parsed.Samples))
 }
 
-func runRemote(ctx context.Context, address string, request client.RunRequest, startedAt time.Time) (parser.PgbenchOutput, error) {
+func runRemote(ctx context.Context, address string, request client.RunRequest) (parser.PgbenchOutput, error) {
 	connection, err := grpc.NewClient(address, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		return parser.PgbenchOutput{}, fmt.Errorf("connect to load generator %q: %w", address, err)
@@ -128,20 +147,18 @@ func runRemote(ctx context.Context, address string, request client.RunRequest, s
 	if result.Error != "" {
 		return parser.PgbenchOutput{}, fmt.Errorf("pgbench failed: %s", result.Error)
 	}
-	return parser.ParsePgbenchOutput(bytes.NewReader([]byte(result.Stdout)), startedAt)
+	if result.StartedUnixNano <= 0 {
+		return parser.PgbenchOutput{}, fmt.Errorf("load generator returned no measurement start")
+	}
+	startedAt := time.Unix(0, result.StartedUnixNano).UTC()
+	output := result.Stderr + "\n" + result.Stdout
+	return parser.ParsePgbenchOutput(strings.NewReader(output), startedAt)
 }
 
 func failRun(repository *storage.PostgresRepository, runID uuid.UUID, cause error) {
 	if err := repository.FailRun(context.Background(), runID, time.Now().UTC(), cause.Error()); err != nil {
 		fmt.Fprintf(os.Stderr, "also failed to mark run %s as failed: %v\n", runID, err)
 	}
-}
-
-func stringPointer(value string) *string {
-	if value == "" {
-		return nil
-	}
-	return &value
 }
 
 func fatal(err error) {

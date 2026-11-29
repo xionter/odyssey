@@ -3,8 +3,9 @@ package storage
 const (
 	createRunQuery = `
 		INSERT INTO benchmark_runs
-			(id, commit_hash, scenario, status, pgbench_version, pgbench_args, started_at, finished_at, created_at, error_message)
-		VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, COALESCE($9::timestamptz, NOW()), $10)
+			(id, commit_hash, scenario, status, pgbench_version, pgbench_args, started_at, finished_at, created_at, error_message,
+             environment_id, odyssey_config, odyssey_config_sha256, postgres_config, postgres_config_sha256)
+		VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, COALESCE($9::timestamptz, NOW()), $10, $11, $12, $13, $14, $15)
 	`
 
 	benchmarkRunExistsQuery = `

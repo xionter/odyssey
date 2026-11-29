@@ -82,6 +82,8 @@ func (r *PostgresRepository) CreateRun(ctx context.Context, run models.Benchmark
 		run.FinishedAt,
 		createdAt,
 		run.ErrorMessage,
+		run.EnvironmentID, run.OdysseyConfig, run.OdysseyConfigHash,
+		run.PostgresConfig, run.PostgresConfigHash,
 	)
 	if err != nil {
 		return fmt.Errorf("create benchmark run %s: %w", run.ID, err)
@@ -126,6 +128,17 @@ func (r *PostgresRepository) SaveSamples(ctx context.Context, runID uuid.UUID, s
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit samples for run %s: %w", runID, err)
+	}
+	return nil
+}
+
+func (r *PostgresRepository) SaveRunInfo(ctx context.Context, runID uuid.UUID, version string, startedAt time.Time, transactions *int64) error {
+	result, err := r.pool.Exec(ctx, `UPDATE benchmark_runs SET pgbench_version = $2, started_at = $3, total_transactions = $4 WHERE id = $1`, runID, version, startedAt, transactions)
+	if err != nil {
+		return fmt.Errorf("save run info %s: %w", runID, err)
+	}
+	if result.RowsAffected() != 1 {
+		return fmt.Errorf("%w: %s", ErrRunNotFound, runID)
 	}
 	return nil
 }

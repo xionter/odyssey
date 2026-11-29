@@ -15,8 +15,9 @@ import (
 )
 
 type PgbenchOutput struct {
-	Version string
-	Samples []models.BenchmarkSample
+	TotalTransactions *int64
+	Version           string
+	Samples           []models.BenchmarkSample
 }
 
 const maxScannerTokenSize = 1024 * 1024
@@ -151,6 +152,7 @@ func ParsePgbenchOutput(r io.Reader, runStart time.Time) (PgbenchOutput, error) 
 			last.LatencySumSqUS = int64(math.Round((meanUS*meanUS + stddevUS*stddevUS) * float64(last.NumTransactions)))
 		}
 	}
+	result.TotalTransactions = totalTransactions
 	return result, nil
 }
 

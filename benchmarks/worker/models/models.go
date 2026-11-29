@@ -7,16 +7,21 @@ import (
 )
 
 type BenchmarkRun struct {
-	ID             uuid.UUID
-	CommitHash     *string
-	Scenario       string
-	Status         string
-	PgbenchVersion *string
-	PgbenchArgs    map[string]any
-	StartedAt      *time.Time
-	FinishedAt     *time.Time
-	CreatedAt      time.Time
-	ErrorMessage   *string
+	EnvironmentID      string
+	OdysseyConfig      string
+	OdysseyConfigHash  string
+	PostgresConfig     string
+	PostgresConfigHash string
+	ID                 uuid.UUID
+	CommitHash         *string
+	Scenario           string
+	Status             string
+	PgbenchVersion     *string
+	PgbenchArgs        map[string]any
+	StartedAt          *time.Time
+	FinishedAt         *time.Time
+	CreatedAt          time.Time
+	ErrorMessage       *string
 }
 
 type BenchmarkSample struct {
