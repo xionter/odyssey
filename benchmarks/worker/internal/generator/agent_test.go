@@ -81,6 +81,21 @@ func TestGeneratorStopsRunningWorkload(t *testing.T) {
 	}
 }
 
+func TestStopReleasesPreparedGenerator(t *testing.T) {
+	generator := New(func(context.Context, Workload) ExecutionResult { return ExecutionResult{} })
+	ctx := context.Background()
+	if _, err := generator.Prepare(ctx, validPrepareRequest()); err != nil {
+		t.Fatal(err)
+	}
+	response, err := generator.Stop(ctx, &workerapi.StopRequest{RunId: "run-1"})
+	if err != nil || response.State != StateCanceled {
+		t.Fatalf("response=%+v err=%v", response, err)
+	}
+	if _, err := generator.Prepare(ctx, validPrepareRequest()); err != nil {
+		t.Fatalf("prepare after stop: %v", err)
+	}
+}
+
 func TestValidateRequest(t *testing.T) {
 	request := validPrepareRequest()
 	request.Port = 0

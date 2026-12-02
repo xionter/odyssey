@@ -160,6 +160,9 @@ func (generator *Generator) Stop(ctx context.Context, request *workerapi.StopReq
 		generator.mu.Unlock()
 		return nil, fmt.Errorf("unknown run_id %q", request.RunId)
 	}
+	if generator.state == StatePrepared {
+		generator.state = StateCanceled
+	}
 	if generator.state != StateRunning {
 		response := generator.stopResponseLocked()
 		generator.mu.Unlock()
