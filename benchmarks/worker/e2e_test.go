@@ -150,20 +150,25 @@ storage "backend" {
 		defer closeDB(conn)
 		return conn.Ping(ctx)
 	})
-	address := net.JoinHostPort("127.0.0.1", strconv.Itoa(freePort(t)))
-	startProcess(t, env, filepath.Join(dir, "server.log"), server, "-address", address)
-	waitReady(t, func(ctx context.Context) error {
-		conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", address)
-		if err == nil {
-			conn.Close()
-		}
-		return err
-	})
+	var addresses []string
+	for i := range 3 {
+		address := net.JoinHostPort("127.0.0.1", strconv.Itoa(freePort(t)))
+		addresses = append(addresses, address)
+		startProcess(t, env, filepath.Join(dir, fmt.Sprintf("server%d.log", i)), server, "-address", address)
+		waitReady(t, func(ctx context.Context) error {
+			conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", address)
+			if err == nil {
+				conn.Close()
+			}
+			return err
+		})
+	}
+	agents := strings.Join(addresses, ",")
 
 	for _, test := range []struct{ name, database, status string }{{"success", "workload", "succeeded"}, {"error", "unprepared", "failed"}} {
 		t.Run(test.name, func(t *testing.T) {
 			output, err := runCommand(env, worker,
-				"-database-url", url("results"), "-agent", address,
+				"-database-url", url("results"), "-agents", agents,
 				"-host", "127.0.0.1", "-port", strconv.Itoa(odysseyPort),
 				"-db", test.database, "-user", "postgres", "-clients", "1", "-duration", "3", "-progress", "1",
 				"-commit-hash", "e2e", "-environment", test.name,
@@ -171,35 +176,40 @@ storage "backend" {
 			if (err == nil) != (test.status == "succeeded") {
 				t.Fatalf("worker: %v\n%s", err, output)
 			}
-			var id, status, commit, config, hash string
-			var version, message *string
+			var runs, groups, agentCount int64
+			var statuses []string
 			var total *int64
 			var valid bool
-			err = results.QueryRow(ctx, `SELECT id::text, status, commit_hash, odyssey_config, odyssey_config_sha256,
- pgbench_version, error_message, total_transactions,
- postgres_config = $2 AND postgres_config_sha256 = $3
- AND finished_at >= started_at AND pgbench_args->>'db' = $4
- FROM benchmark_runs WHERE environment_id = $1`, test.name, pgConfig, fmt.Sprintf("%x", sha256.Sum256([]byte(pgConfig))), test.database).Scan(
-				&id, &status, &commit, &config, &hash, &version, &message, &total, &valid)
+			err = results.QueryRow(ctx, `SELECT count(*), count(DISTINCT run_group_id), count(DISTINCT agent_address),
+ array_agg(DISTINCT status), sum(total_transactions),
+ bool_and(commit_hash = 'e2e' AND odyssey_config = $2 AND odyssey_config_sha256 = $3
+ AND postgres_config = $4 AND postgres_config_sha256 = $5
+ AND finished_at >= started_at AND pgbench_args->>'db' = $6)
+ FROM benchmark_runs WHERE environment_id = $1`,
+				test.name, odysseyConfig, fmt.Sprintf("%x", sha256.Sum256([]byte(odysseyConfig))),
+				pgConfig, fmt.Sprintf("%x", sha256.Sum256([]byte(pgConfig))), test.database).Scan(
+				&runs, &groups, &agentCount, &statuses, &total, &valid)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if status != test.status || commit != "e2e" || config != odysseyConfig || hash != fmt.Sprintf("%x", sha256.Sum256([]byte(odysseyConfig))) || !valid {
-				t.Fatalf("invalid run: status=%s commit=%s valid=%v", status, commit, valid)
+			if runs != 2 || groups != 1 || agentCount != 2 || len(statuses) != 1 || statuses[0] != test.status || !valid {
+				t.Fatalf("invalid runs: count=%d groups=%d agents=%d statuses=%v valid=%v", runs, groups, agentCount, statuses, valid)
 			}
-			var samples, failed int64
-			if err := results.QueryRow(ctx, `SELECT count(*), COALESCE(sum(failed_transactions), 0)
- FROM benchmark_samples WHERE run_id = $1`, id).Scan(&samples, &failed); err != nil {
+			var samples, failed, versions, errors int64
+			if err := results.QueryRow(ctx, `SELECT count(s.run_id), COALESCE(sum(s.failed_transactions), 0),
+ count(DISTINCT r.pgbench_version), count(r.error_message)
+ FROM benchmark_runs r LEFT JOIN benchmark_samples s ON s.run_id = r.id
+ WHERE r.environment_id = $1`, test.name).Scan(&samples, &failed, &versions, &errors); err != nil {
 				t.Fatal(err)
 			}
 			if test.status == "failed" {
-				if message == nil || !strings.Contains(*message, "pgbench exited with code") || samples != 0 {
-					t.Fatalf("invalid failure: error=%v samples=%d", message, samples)
+				if errors != 2 || samples != 0 || !strings.Contains(output, "pgbench exited with code") {
+					t.Fatalf("invalid failure: errors=%d samples=%d\n%s", errors, samples, output)
 				}
 				return
 			}
-			if version == nil || *version == "" || total == nil || *total <= 0 || message != nil || samples == 0 || failed != 0 {
-				t.Fatalf("invalid result: version=%v total=%v error=%v samples=%d failed=%d", version, total, message, samples, failed)
+			if versions != 1 || total == nil || *total <= 0 || errors != 0 || samples < 2 || failed != 0 {
+				t.Fatalf("invalid result: versions=%d total=%v errors=%d samples=%d failed=%d", versions, total, errors, samples, failed)
 			}
 			backend, err := pgx.Connect(ctx, url("backend"))
 			if err != nil {
