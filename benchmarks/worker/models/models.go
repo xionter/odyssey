@@ -13,6 +13,8 @@ type BenchmarkRun struct {
 	PostgresConfig     string
 	PostgresConfigHash string
 	ID                 uuid.UUID
+	RunGroupID         uuid.UUID
+	AgentAddress       string
 	CommitHash         *string
 	Scenario           string
 	Status             string

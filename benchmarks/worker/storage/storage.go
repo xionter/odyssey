@@ -84,6 +84,7 @@ func (r *PostgresRepository) CreateRun(ctx context.Context, run models.Benchmark
 		run.ErrorMessage,
 		run.EnvironmentID, run.OdysseyConfig, run.OdysseyConfigHash,
 		run.PostgresConfig, run.PostgresConfigHash,
+		run.RunGroupID, run.AgentAddress,
 	)
 	if err != nil {
 		return fmt.Errorf("create benchmark run %s: %w", run.ID, err)

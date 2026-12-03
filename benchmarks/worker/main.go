@@ -4,7 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
-
+	"net"
 	"os"
 	"strings"
 	"time"
@@ -15,6 +15,7 @@ import (
 
 	workerapi "github.com/yandex/odyssey/benchmarks/worker/api"
 	"github.com/yandex/odyssey/benchmarks/worker/internal/client"
+	"github.com/yandex/odyssey/benchmarks/worker/models"
 	"github.com/yandex/odyssey/benchmarks/worker/parser"
 	"github.com/yandex/odyssey/benchmarks/worker/storage"
 )
@@ -30,12 +31,12 @@ func main() {
 	postgresConfig := flag.String("postgres-config", "", "effective PostgreSQL configuration snapshot")
 	startTime := flag.String("started-at", "", "measurement start in RFC3339Nano for file import")
 	commitHash := flag.String("commit-hash", "", "tested commit hash")
-	agentAddr := flag.String("agent", "", "load generator gRPC address")
+	agentList := flag.String("agents", "", "comma-separated load generator gRPC addresses")
 	host := flag.String("host", "127.0.0.1", "Odyssey host")
 	port := flag.Uint("port", 6432, "Odyssey port")
 	db := flag.String("db", "", "target database")
 	user := flag.String("user", "", "target PostgreSQL user")
-	clients := flag.Uint("clients", 1, "pgbench clients")
+	clients := flag.Uint("clients", 1, "pgbench clients per load generator")
 	duration := flag.Uint("duration", 1, "pgbench duration in seconds")
 	progress := flag.Uint("progress", 1, "pgbench progress interval in seconds")
 	poll := flag.Duration("poll", 200*time.Millisecond, "agent status polling interval")
@@ -44,13 +45,16 @@ func main() {
 	if *databaseURL == "" {
 		*databaseURL = defaultDatabaseURL
 	}
-	if *agentAddr == "" && *inputPath == "" {
-		fatal(fmt.Errorf("either -agent-address or -input is required"))
+	if *agentList == "" && *inputPath == "" {
+		fatal(fmt.Errorf("either -agents or -input is required"))
 	}
-	if *agentAddr != "" && (*db == "" || *user == "") {
+	if *agentList != "" && (*db == "" || *user == "") {
 		fatal(fmt.Errorf("-db and -user are required in gRPC mode"))
 	}
-
+	agents, err := parseAgents(*agentList)
+	if err != nil {
+		fatal(err)
+	}
 	run, err := readRun(*commitHash, *environment, *odysseyConfig, *postgresConfig)
 	if err != nil {
 		fatal(err)
@@ -62,7 +66,7 @@ func main() {
 		fatal(fmt.Errorf("duration must be between 1 and 86400"))
 	}
 	var fileStart time.Time
-	if *agentAddr == "" {
+	if *agentList == "" {
 		fileStart, err = time.Parse(time.RFC3339Nano, *startTime)
 		if err != nil {
 			fatal(fmt.Errorf("file import requires -started-at in RFC3339Nano: %w", err))
@@ -75,88 +79,138 @@ func main() {
 	}
 	defer repository.Close()
 
-	runID := uuid.New()
-	startedAt := time.Now().UTC()
-
-	run.ID = runID
+	run.RunGroupID = uuid.New()
 	run.Scenario = *scenario
 	run.Status = "running"
-	run.StartedAt = &startedAt
 	run.PgbenchArgs = map[string]any{
 		"clients": *clients, "duration": *duration, "progress": *progress,
 		"host": *host, "port": *port, "db": *db, "user": *user,
 		"warmup_seconds": 0, "protocol": "simple", "workload": "tpcb-like",
 	}
+	expected := time.Duration(*duration) * time.Second
+
+	if *agentList == "" {
+		runID := createRun(ctx, repository, run, "file")
+		parsed, err := parser.ParsePgbenchOutputFile(*inputPath, fileStart)
+		if !saveResult(ctx, repository, runID, "file", parsed, err, expected) {
+			os.Exit(1)
+		}
+		return
+	}
+
+	generators := make([]client.Generator, len(agents))
+	for i, address := range agents {
+		generators[i] = client.Generator{Address: address, RunID: createRun(ctx, repository, run, address).String()}
+	}
+	for i, address := range agents {
+		connection, err := grpc.NewClient(address, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		if err != nil {
+			err = fmt.Errorf("connect to load generator %q: %w", address, err)
+			for _, generator := range generators {
+				failRun(repository, uuid.MustParse(generator.RunID), err)
+			}
+			fatal(err)
+		}
+		defer connection.Close()
+		generators[i].Client = workerapi.NewLoadGeneratorClient(connection)
+	}
+	results, runErr := client.RunMany(ctx, generators, client.RunRequest{
+		Scenario: *scenario, Host: *host, Port: uint32(*port), DB: *db, User: *user,
+		Clients: uint32(*clients), Duration: uint32(*duration), Progress: uint32(*progress), PollInterval: *poll,
+	})
+	if runErr != nil {
+		fmt.Fprintln(os.Stderr, runErr)
+	}
+	ok := runErr == nil
+	for i, generator := range generators {
+		runID := uuid.MustParse(generator.RunID)
+		if results == nil {
+			failRun(repository, runID, runErr)
+			continue
+		}
+		parsed, err := parseResult(results[i])
+		if !saveResult(ctx, repository, runID, generator.Address, parsed, err, expected) {
+			ok = false
+		}
+	}
+	if !ok {
+		os.Exit(1)
+	}
+}
+
+func parseAgents(list string) ([]string, error) {
+	if list == "" {
+		return nil, nil
+	}
+	seen := map[string]bool{}
+	var agents []string
+	for _, address := range strings.Split(list, ",") {
+		address = strings.TrimSpace(address)
+		if _, _, err := net.SplitHostPort(address); err != nil {
+			return nil, fmt.Errorf("invalid load generator address %q: %w", address, err)
+		}
+		if seen[address] {
+			return nil, fmt.Errorf("duplicate load generator address %q", address)
+		}
+		seen[address] = true
+		agents = append(agents, address)
+	}
+	return agents, nil
+}
+
+func createRun(ctx context.Context, repository *storage.PostgresRepository, run models.BenchmarkRun, agent string) uuid.UUID {
+	startedAt := time.Now().UTC()
+	run.ID = uuid.New()
+	run.AgentAddress = agent
+	run.StartedAt = &startedAt
 	if err := repository.CreateRun(ctx, run); err != nil {
 		fatal(err)
 	}
-
-	var parsed parser.PgbenchOutput
-	if *agentAddr != "" {
-		parsed, err = runRemote(ctx, *agentAddr, client.RunRequest{
-			RunID:        runID.String(),
-			Scenario:     *scenario,
-			Host:         *host,
-			Port:         uint32(*port),
-			DB:           *db,
-			User:         *user,
-			Clients:      uint32(*clients),
-			Duration:     uint32(*duration),
-			Progress:     uint32(*progress),
-			PollInterval: *poll,
-		})
-	} else {
-		parsed, err = parser.ParsePgbenchOutputFile(*inputPath, fileStart)
-	}
-	if err != nil {
-		failRun(repository, runID, err)
-		fatal(err)
-	}
-
-	if err := repository.SaveRunInfo(ctx, runID, parsed.Version, parsed.Samples[0].IntervalStart, parsed.TotalTransactions); err != nil {
-		failRun(repository, runID, err)
-		fatal(err)
-	}
-	if err := repository.SaveSamples(ctx, runID, parsed.Samples); err != nil {
-		failRun(repository, runID, err)
-		fatal(err)
-	}
-	if err := parser.ValidateOutput(parsed, time.Duration(*duration)*time.Second); err != nil {
-		failRun(repository, runID, err)
-		fatal(err)
-	}
-	if err := repository.CompleteRun(ctx, runID, time.Now().UTC()); err != nil {
-		fatal(err)
-	}
-	fmt.Printf("saved benchmark run %s: %d samples\n", runID, len(parsed.Samples))
+	return run.ID
 }
 
-func runRemote(ctx context.Context, address string, request client.RunRequest) (parser.PgbenchOutput, error) {
-	connection, err := grpc.NewClient(address, grpc.WithTransportCredentials(insecure.NewCredentials()))
-	if err != nil {
-		return parser.PgbenchOutput{}, fmt.Errorf("connect to load generator %q: %w", address, err)
+func parseResult(result client.GeneratorResult) (parser.PgbenchOutput, error) {
+	if result.Err != nil {
+		return parser.PgbenchOutput{}, result.Err
 	}
-	defer connection.Close()
-
-	result, err := client.Run(ctx, workerapi.NewLoadGeneratorClient(connection), request)
-	if err != nil {
-		return parser.PgbenchOutput{}, err
+	if result.Result.State != "finished" {
+		return parser.PgbenchOutput{}, fmt.Errorf("load generator finished with state %q: %s", result.Result.State, result.Result.Error)
 	}
-	if result.State != "finished" {
-		return parser.PgbenchOutput{}, fmt.Errorf("load generator finished with state %q: %s", result.State, result.Error)
+	if result.Result.ExitCode != 0 {
+		return parser.PgbenchOutput{}, fmt.Errorf("pgbench exited with code %d: %s", result.Result.ExitCode, result.Result.Error)
 	}
-	if result.ExitCode != 0 {
-		return parser.PgbenchOutput{}, fmt.Errorf("pgbench exited with code %d: %s", result.ExitCode, result.Error)
+	if result.Result.Error != "" {
+		return parser.PgbenchOutput{}, fmt.Errorf("pgbench failed: %s", result.Result.Error)
 	}
-	if result.Error != "" {
-		return parser.PgbenchOutput{}, fmt.Errorf("pgbench failed: %s", result.Error)
-	}
-	if result.StartedUnixNano <= 0 {
+	if result.Result.StartedUnixNano <= 0 {
 		return parser.PgbenchOutput{}, fmt.Errorf("load generator returned no measurement start")
 	}
-	startedAt := time.Unix(0, result.StartedUnixNano).UTC()
-	output := result.Stderr + "\n" + result.Stdout
+	startedAt := time.Unix(0, result.Result.StartedUnixNano).UTC()
+	output := result.Result.Stderr + "\n" + result.Result.Stdout
 	return parser.ParsePgbenchOutput(strings.NewReader(output), startedAt)
+}
+
+func saveResult(ctx context.Context, repository *storage.PostgresRepository, runID uuid.UUID, agent string, parsed parser.PgbenchOutput, err error, expected time.Duration) bool {
+	if err == nil {
+		err = repository.SaveRunInfo(ctx, runID, parsed.Version, parsed.Samples[0].IntervalStart, parsed.TotalTransactions)
+	}
+	if err == nil {
+		err = repository.SaveSamples(ctx, runID, parsed.Samples)
+	}
+	if err == nil {
+		err = parser.ValidateOutput(parsed, expected)
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "run %s on %s failed: %v\n", runID, agent, err)
+		failRun(repository, runID, err)
+		return false
+	}
+	if err := repository.CompleteRun(ctx, runID, time.Now().UTC()); err != nil {
+		fmt.Fprintf(os.Stderr, "run %s on %s: %v\n", runID, agent, err)
+		return false
+	}
+	fmt.Printf("saved benchmark run %s on %s: %d samples\n", runID, agent, len(parsed.Samples))
+	return true
 }
 
 func failRun(repository *storage.PostgresRepository, runID uuid.UUID, cause error) {
