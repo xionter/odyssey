@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/google/uuid"
@@ -72,7 +74,8 @@ func main() {
 			fatal(fmt.Errorf("file import requires -started-at in RFC3339Nano: %w", err))
 		}
 	}
-	ctx := context.Background()
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
 	repository, err := storage.New(ctx, *databaseURL)
 	if err != nil {
 		fatal(err)
@@ -100,19 +103,21 @@ func main() {
 
 	generators := make([]client.Generator, len(agents))
 	for i, address := range agents {
-		generators[i] = client.Generator{Address: address, RunID: createRun(ctx, repository, run, address).String()}
-	}
-	for i, address := range agents {
 		connection, err := grpc.NewClient(address, grpc.WithTransportCredentials(insecure.NewCredentials()))
 		if err != nil {
-			err = fmt.Errorf("connect to load generator %q: %w", address, err)
-			for _, generator := range generators {
-				failRun(repository, uuid.MustParse(generator.RunID), err)
-			}
-			fatal(err)
+			fatal(fmt.Errorf("connect to load generator %q: %w", address, err))
 		}
 		defer connection.Close()
-		generators[i].Client = workerapi.NewLoadGeneratorClient(connection)
+		generators[i] = client.Generator{Address: address, Client: workerapi.NewLoadGeneratorClient(connection)}
+		if err := client.CheckReachable(ctx, generators[i]); err != nil {
+			fatal(err)
+		}
+	}
+	if err := checkTarget(ctx, *host, *port, *db, *user); err != nil {
+		fatal(err)
+	}
+	for i, address := range agents {
+		generators[i].RunID = createRun(context.Background(), repository, run, address).String()
 	}
 	results, runErr := client.RunMany(ctx, generators, client.RunRequest{
 		Scenario: *scenario, Host: *host, Port: uint32(*port), DB: *db, User: *user,
@@ -121,6 +126,8 @@ func main() {
 	if runErr != nil {
 		fmt.Fprintln(os.Stderr, runErr)
 	}
+	saveCtx, cancelSave := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancelSave()
 	ok := runErr == nil
 	for i, generator := range generators {
 		runID := uuid.MustParse(generator.RunID)
@@ -129,7 +136,7 @@ func main() {
 			continue
 		}
 		parsed, err := parseResult(results[i])
-		if !saveResult(ctx, repository, runID, generator.Address, parsed, err, expected) {
+		if !saveResult(saveCtx, repository, runID, generator.Address, parsed, err, expected) {
 			ok = false
 		}
 	}

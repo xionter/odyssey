@@ -9,6 +9,8 @@ import (
 	"time"
 
 	workerapi "github.com/yandex/odyssey/benchmarks/worker/api"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type Generator struct {
@@ -35,6 +37,9 @@ func RunMany(ctx context.Context, generators []Generator, request RunRequest) ([
 	}
 	if request.PollInterval <= 0 {
 		request.PollInterval = 100 * time.Millisecond
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
 
 	prepared := make([]Generator, 0, len(generators))
@@ -74,6 +79,16 @@ func RunMany(ctx context.Context, generators []Generator, request RunRequest) ([
 		}
 	}
 	return results, errors.Join(failed...)
+}
+
+func CheckReachable(ctx context.Context, generator Generator) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	_, err := generator.Client.Status(ctx, &workerapi.StatusRequest{RunId: "readiness-check"})
+	if err == nil || status.Code(err) == codes.Unknown {
+		return nil
+	}
+	return fmt.Errorf("load generator %s is unavailable: %w", generator.Address, err)
 }
 
 func runStarted(ctx context.Context, generator Generator, poll time.Duration) (RunResult, error) {

@@ -280,17 +280,7 @@ func validateRunID(runID string) error {
 }
 
 func runPgbench(ctx context.Context, workload Workload) ExecutionResult {
-	args := []string{
-		"--progress=" + strconv.FormatUint(uint64(workload.Progress), 10),
-		"--client=" + strconv.FormatUint(uint64(workload.Clients), 10),
-		"--time=" + strconv.FormatUint(uint64(workload.Duration), 10),
-		"--host=" + workload.Host,
-		"--port=" + strconv.FormatUint(uint64(workload.Port), 10),
-		"--username=" + workload.User,
-		workload.DB,
-	}
-
-	command := exec.CommandContext(ctx, "pgbench", args...)
+	command := exec.CommandContext(ctx, "pgbench", pgbenchArgs(workload)...)
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
 	command.Stdout = &stdout
@@ -311,6 +301,19 @@ func runPgbench(ctx context.Context, workload Workload) ExecutionResult {
 		result.ExitCode = int32(exitError.ExitCode())
 	}
 	return result
+}
+
+func pgbenchArgs(workload Workload) []string {
+	return []string{
+		"--no-vacuum",
+		"--progress=" + strconv.FormatUint(uint64(workload.Progress), 10),
+		"--client=" + strconv.FormatUint(uint64(workload.Clients), 10),
+		"--time=" + strconv.FormatUint(uint64(workload.Duration), 10),
+		"--host=" + workload.Host,
+		"--port=" + strconv.FormatUint(uint64(workload.Port), 10),
+		"--username=" + workload.User,
+		workload.DB,
+	}
 }
 
 func unixNano(value time.Time) int64 {
