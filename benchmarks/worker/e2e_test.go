@@ -150,8 +150,9 @@ storage "backend" {
 		defer closeDB(conn)
 		return conn.Ping(ctx)
 	})
+	const genCount = 3
 	var addresses []string
-	for i := range 3 {
+	for i := range genCount {
 		address := net.JoinHostPort("127.0.0.1", strconv.Itoa(freePort(t)))
 		addresses = append(addresses, address)
 		startProcess(t, env, filepath.Join(dir, fmt.Sprintf("server%d.log", i)), server, "-address", address)
@@ -164,66 +165,137 @@ storage "backend" {
 		})
 	}
 	agents := strings.Join(addresses, ",")
+	workerArgs := func(database, environment string, extra ...string) []string {
+		return append([]string{
+			"-database-url", url("results"), "-agents", agents,
+			"-host", "127.0.0.1", "-port", strconv.Itoa(odysseyPort),
+			"-db", database, "-user", "postgres", "-clients", "1", "-duration", "3", "-progress", "1",
+			"-commit-hash", "e2e", "-environment", environment,
+			"-odyssey-config", odysseyPath, "-postgres-config", pgPath,
+		}, extra...)
+	}
+	countRuns := func(t *testing.T, environment string) int64 {
+		t.Helper()
+		var runs int64
+		if err := results.QueryRow(ctx, "SELECT count(*) FROM benchmark_runs WHERE environment_id = $1", environment).Scan(&runs); err != nil {
+			t.Fatal(err)
+		}
+		return runs
+	}
 
-	for _, test := range []struct{ name, database, status string }{{"success", "workload", "succeeded"}, {"error", "unprepared", "failed"}} {
-		t.Run(test.name, func(t *testing.T) {
-			output, err := runCommand(env, worker,
-				"-database-url", url("results"), "-agents", agents,
-				"-host", "127.0.0.1", "-port", strconv.Itoa(odysseyPort),
-				"-db", test.database, "-user", "postgres", "-clients", "1", "-duration", "3", "-progress", "1",
-				"-commit-hash", "e2e", "-environment", test.name,
-				"-odyssey-config", odysseyPath, "-postgres-config", pgPath)
-			if (err == nil) != (test.status == "succeeded") {
-				t.Fatalf("worker: %v\n%s", err, output)
+	t.Run("unprepared database is rejected before runs are created", func(t *testing.T) {
+		output, err := runCommand(env, worker, workerArgs("unprepared", "unprepared")...)
+		if err == nil || !strings.Contains(output, "not initialized by pgbench") || countRuns(t, "unprepared") != 0 {
+			t.Fatalf("err=%v runs=%d\n%s", err, countRuns(t, "unprepared"), output)
+		}
+	})
+	t.Run("unavailable generator is rejected before runs are created", func(t *testing.T) {
+		dead := net.JoinHostPort("127.0.0.1", strconv.Itoa(freePort(t)))
+		args := workerArgs("workload", "unavailable")
+		args[3] = agents + "," + dead
+		output, err := runCommand(env, worker, args...)
+		if err == nil || !strings.Contains(output, "is unavailable") || countRuns(t, "unavailable") != 0 {
+			t.Fatalf("err=%v runs=%d\n%s", err, countRuns(t, "unavailable"), output)
+		}
+	})
+	t.Run("sigterm stops generators", func(t *testing.T) {
+		cmd := exec.Command(worker, workerArgs("workload", "sigterm", "-duration", "30")...)
+		cmd.Env = env
+		var output strings.Builder
+		cmd.Stdout, cmd.Stderr = &output, &output
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { cmd.Process.Kill() })
+		waitReady(t, func(ctx context.Context) error {
+			var busy int
+			if err := db.QueryRow(ctx, "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'pgbench'").Scan(&busy); err != nil {
+				return err
 			}
-			var runs, groups, agentCount int64
-			var statuses []string
-			var total *int64
-			var valid bool
-			err = results.QueryRow(ctx, `SELECT count(*), count(DISTINCT run_group_id), count(DISTINCT agent_address),
+			if busy < genCount {
+				return fmt.Errorf("%d pgbench connections active", busy)
+			}
+			return nil
+		})
+		cmd.Process.Signal(syscall.SIGTERM)
+		done := make(chan error, 1)
+		go func() { done <- cmd.Wait() }()
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Fatalf("worker must exit with error after SIGTERM\n%s", output.String())
+			}
+		case <-time.After(15 * time.Second):
+			cmd.Process.Kill()
+			t.Fatalf("worker did not exit after SIGTERM\n%s", output.String())
+		}
+		var statuses []string
+		if err := results.QueryRow(ctx, "SELECT array_agg(DISTINCT status) FROM benchmark_runs WHERE environment_id = 'sigterm'").Scan(&statuses); err != nil {
+			t.Fatal(err)
+		}
+		if len(statuses) != 1 || statuses[0] != "failed" || countRuns(t, "sigterm") != genCount {
+			t.Fatalf("statuses after SIGTERM: %v\n%s", statuses, output.String())
+		}
+		waitReady(t, func(ctx context.Context) error {
+			var busy int
+			if err := db.QueryRow(ctx, "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'pgbench'").Scan(&busy); err != nil {
+				return err
+			}
+			if busy != 0 {
+				return fmt.Errorf("%d pgbench connections still active", busy)
+			}
+			return nil
+		})
+	})
+
+	var before int64
+	backend, err := pgx.Connect(ctx, url("backend"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeDB(backend)
+	if err := backend.QueryRow(ctx, "SELECT count(*) FROM pgbench_history").Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	output, err := runCommand(env, worker, workerArgs("workload", "success")...)
+	if err != nil {
+		t.Fatalf("worker: %v\n%s", err, output)
+	}
+	var runs, groups, agentCount int64
+	var statuses []string
+	var total *int64
+	var valid bool
+	err = results.QueryRow(ctx, `SELECT count(*), count(DISTINCT run_group_id), count(DISTINCT agent_address),
  array_agg(DISTINCT status), sum(total_transactions),
  bool_and(commit_hash = 'e2e' AND odyssey_config = $2 AND odyssey_config_sha256 = $3
  AND postgres_config = $4 AND postgres_config_sha256 = $5
- AND finished_at >= started_at AND pgbench_args->>'db' = $6)
+ AND finished_at >= started_at AND pgbench_args->>'db' = 'workload')
  FROM benchmark_runs WHERE environment_id = $1`,
-				test.name, odysseyConfig, fmt.Sprintf("%x", sha256.Sum256([]byte(odysseyConfig))),
-				pgConfig, fmt.Sprintf("%x", sha256.Sum256([]byte(pgConfig))), test.database).Scan(
-				&runs, &groups, &agentCount, &statuses, &total, &valid)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if runs != 2 || groups != 1 || agentCount != 2 || len(statuses) != 1 || statuses[0] != test.status || !valid {
-				t.Fatalf("invalid runs: count=%d groups=%d agents=%d statuses=%v valid=%v", runs, groups, agentCount, statuses, valid)
-			}
-			var samples, failed, versions, errors int64
-			if err := results.QueryRow(ctx, `SELECT count(s.run_id), COALESCE(sum(s.failed_transactions), 0),
+		"success", odysseyConfig, fmt.Sprintf("%x", sha256.Sum256([]byte(odysseyConfig))),
+		pgConfig, fmt.Sprintf("%x", sha256.Sum256([]byte(pgConfig)))).Scan(
+		&runs, &groups, &agentCount, &statuses, &total, &valid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runs != genCount || groups != 1 || agentCount != genCount || len(statuses) != 1 || statuses[0] != "succeeded" || !valid {
+		t.Fatalf("invalid runs: count=%d groups=%d agents=%d statuses=%v valid=%v", runs, groups, agentCount, statuses, valid)
+	}
+	var samples, failed, versions, errors int64
+	if err := results.QueryRow(ctx, `SELECT count(s.run_id), COALESCE(sum(s.failed_transactions), 0),
  count(DISTINCT r.pgbench_version), count(r.error_message)
  FROM benchmark_runs r LEFT JOIN benchmark_samples s ON s.run_id = r.id
- WHERE r.environment_id = $1`, test.name).Scan(&samples, &failed, &versions, &errors); err != nil {
-				t.Fatal(err)
-			}
-			if test.status == "failed" {
-				if errors != 2 || samples != 0 || !strings.Contains(output, "pgbench exited with code") {
-					t.Fatalf("invalid failure: errors=%d samples=%d\n%s", errors, samples, output)
-				}
-				return
-			}
-			if versions != 1 || total == nil || *total <= 0 || errors != 0 || samples < 2 || failed != 0 {
-				t.Fatalf("invalid result: versions=%d total=%v errors=%d samples=%d failed=%d", versions, total, errors, samples, failed)
-			}
-			backend, err := pgx.Connect(ctx, url("backend"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer closeDB(backend)
-			var transactions int64
-			if err := backend.QueryRow(ctx, "SELECT count(*) FROM pgbench_history").Scan(&transactions); err != nil {
-				t.Fatal(err)
-			}
-			if transactions != *total {
-				t.Fatalf("backend transactions=%d, saved total=%d", transactions, *total)
-			}
-		})
+ WHERE r.environment_id = 'success'`).Scan(&samples, &failed, &versions, &errors); err != nil {
+		t.Fatal(err)
+	}
+	if versions != 1 || total == nil || *total <= 0 || errors != 0 || samples < genCount || failed != 0 {
+		t.Fatalf("invalid result: versions=%d total=%v errors=%d samples=%d failed=%d", versions, total, errors, samples, failed)
+	}
+	var transactions int64
+	if err := backend.QueryRow(ctx, "SELECT count(*) FROM pgbench_history").Scan(&transactions); err != nil {
+		t.Fatal(err)
+	}
+	if transactions-before != *total {
+		t.Fatalf("backend transactions=%d, saved total=%d", transactions-before, *total)
 	}
 }
 

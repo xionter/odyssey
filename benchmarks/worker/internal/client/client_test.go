@@ -31,6 +31,11 @@ func TestRunThroughGRPCServer(t *testing.T) {
 	}
 	defer connection.Close()
 
+	generator := Generator{Address: listener.Addr().String(), Client: workerapi.NewLoadGeneratorClient(connection)}
+	if err := CheckReachable(context.Background(), generator); err != nil {
+		t.Fatalf("idle generator must be reachable: %v", err)
+	}
+
 	result, err := Run(context.Background(), workerapi.NewLoadGeneratorClient(connection), RunRequest{
 		RunID:        "integration-run",
 		Scenario:     "pgbench",
@@ -48,5 +53,24 @@ func TestRunThroughGRPCServer(t *testing.T) {
 	}
 	if result.State != "finished" || result.ExitCode != 0 || result.Stdout == "" {
 		t.Fatalf("unexpected result: %+v", result)
+	}
+}
+
+func TestCheckReachableUnavailable(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := listener.Addr().String()
+	listener.Close()
+	connection, err := grpc.NewClient(address, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := CheckReachable(ctx, Generator{Address: address, Client: workerapi.NewLoadGeneratorClient(connection)}); err == nil {
+		t.Fatal("closed port must be reported as unavailable")
 	}
 }

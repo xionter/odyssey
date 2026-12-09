@@ -3,6 +3,7 @@ package generator
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -93,6 +94,14 @@ func TestStopReleasesPreparedGenerator(t *testing.T) {
 	}
 	if _, err := generator.Prepare(ctx, validPrepareRequest()); err != nil {
 		t.Fatalf("prepare after stop: %v", err)
+	}
+}
+
+func TestPgbenchArgs(t *testing.T) {
+	args := pgbenchArgs(Workload{Host: "h", Port: 6432, DB: "d", User: "u", Clients: 4, Duration: 30, Progress: 1})
+	want := []string{"--no-vacuum", "--progress=1", "--client=4", "--time=30", "--host=h", "--port=6432", "--username=u", "d"}
+	if strings.Join(args, " ") != strings.Join(want, " ") {
+		t.Fatalf("args = %v, want %v", args, want)
 	}
 }
 
