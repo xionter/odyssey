@@ -20,6 +20,8 @@ type BenchmarkRun struct {
 	Status             string
 	PgbenchVersion     *string
 	PgbenchArgs        map[string]any
+	Config             map[string]any
+	Environment        map[string]any
 	StartedAt          *time.Time
 	FinishedAt         *time.Time
 	CreatedAt          time.Time

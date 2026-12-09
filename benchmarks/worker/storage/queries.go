@@ -3,10 +3,11 @@ package storage
 const (
 	createRunQuery = `
 		INSERT INTO benchmark_runs
-			(id, commit_hash, scenario, status, pgbench_version, pgbench_args, started_at, finished_at, created_at, error_message,
-             environment_id, odyssey_config, odyssey_config_sha256, postgres_config, postgres_config_sha256,
-             run_group_id, agent_address)
-		VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, COALESCE($9::timestamptz, NOW()), $10, $11, $12, $13, $14, $15, $16, $17)
+			(id, commit_hash, scenario, status, pgbench_version, pgbench_args, config, environment, started_at, finished_at, created_at, error_message,
+	             environment_id, odyssey_config, odyssey_config_sha256, postgres_config, postgres_config_sha256,
+	             run_group_id, agent_address)
+			VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb, $9, $10, COALESCE($11::timestamptz, NOW()), $12, $13, $14, $15, $16, $17, $18, $19)
+			ON CONFLICT (id) DO NOTHING
 	`
 
 	benchmarkRunExistsQuery = `
@@ -27,6 +28,12 @@ const (
 		SET status = $2,
 			finished_at = $3,
 			error_message = $4
+		WHERE id = $1
+	`
+
+	updateRunMetadataQuery = `
+		UPDATE benchmark_runs
+		SET pgbench_version = $2
 		WHERE id = $1
 	`
 )
