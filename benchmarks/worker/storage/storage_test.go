@@ -3,7 +3,6 @@ package storage
 import (
 	"context"
 	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -24,14 +23,8 @@ func TestPostgresRepositoryRoundTrip(t *testing.T) {
 	}
 	defer repository.Close()
 
-	for _, name := range []string{"001_benchmark_results.sql", "002_benchmark_results_upgrade.sql"} {
-		migration, err := os.ReadFile(filepath.Join("..", "migrations", name))
-		if err != nil {
-			t.Fatalf("read migration %s: %v", name, err)
-		}
-		if _, err := repository.pool.Exec(ctx, string(migration)); err != nil {
-			t.Fatalf("apply migration %s: %v", name, err)
-		}
+	if err := repository.EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
 	}
 
 	runID := uuid.New()

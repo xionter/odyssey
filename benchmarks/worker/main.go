@@ -81,6 +81,9 @@ func main() {
 		fatal(err)
 	}
 	defer repository.Close()
+	if err := repository.EnsureSchema(ctx); err != nil {
+		fatal(err)
+	}
 
 	run.RunGroupID = uuid.New()
 	run.Scenario = *scenario

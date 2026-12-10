@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/yandex/odyssey/benchmarks/worker/storage"
 )
 
 func TestWorkerE2E(t *testing.T) {
@@ -90,19 +91,14 @@ func TestWorkerE2E(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer closeDB(results)
-	files, err := filepath.Glob("migrations/*.sql")
-	if err != nil || len(files) == 0 {
-		t.Fatalf("find migrations: %v", err)
+	schemaRepo, err := storage.New(ctx, url("results"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, path := range files {
-		sql, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := results.Exec(ctx, string(sql)); err != nil {
-			t.Fatalf("%s: %v", path, err)
-		}
+	if err := schemaRepo.EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
 	}
+	schemaRepo.Close()
 	run(filepath.Join(pgBin, "pgbench"), "-i", "-s", "1", "-h", "127.0.0.1", "-p", strconv.Itoa(pgPort), "-U", "postgres", "backend")
 	var exists bool
 	if err := db.QueryRow(ctx, "SELECT EXISTS (SELECT FROM pg_database WHERE datname = 'workload')").Scan(&exists); err != nil || exists {
