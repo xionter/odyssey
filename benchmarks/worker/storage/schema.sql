@@ -66,3 +66,35 @@ ALTER TABLE benchmark_samples
 ALTER TABLE benchmark_samples DROP CONSTRAINT IF EXISTS benchmark_samples_failed_transactions_check;
 ALTER TABLE benchmark_samples
     ADD CONSTRAINT benchmark_samples_failed_transactions_check CHECK (failed_transactions >= 0);
+
+CREATE OR REPLACE VIEW benchmark_groups AS
+WITH runs AS (
+    SELECT r.id,
+           r.run_group_id,
+           r.environment_id,
+           r.commit_hash,
+           r.status,
+           r.created_at,
+           r.total_transactions,
+           sum(s.num_transactions) AS sample_transactions,
+           sum(s.interval_seconds) AS seconds,
+           sum(s.latency_sum_us) AS latency_sum_us,
+           coalesce(sum(s.failed_transactions), 0) AS failed_transactions
+    FROM benchmark_runs r
+    LEFT JOIN benchmark_samples s ON s.run_id = r.id
+    WHERE r.run_group_id IS NOT NULL
+    GROUP BY r.id
+)
+SELECT run_group_id,
+       min(environment_id) AS environment_id,
+       min(commit_hash) AS commit_hash,
+       min(created_at) AS created_at,
+       count(*) AS generators,
+       count(*) FILTER (WHERE status = 'succeeded') AS succeeded,
+       bool_and(status = 'succeeded') AS valid,
+       sum(total_transactions) AS total_transactions,
+       sum(sample_transactions / NULLIF(seconds, 0)) AS tps,
+       sum(latency_sum_us)::float8 / NULLIF(sum(sample_transactions), 0) / 1000 AS latency_avg_ms,
+       sum(failed_transactions) AS failed_transactions
+FROM runs
+GROUP BY run_group_id;
