@@ -15,6 +15,7 @@ type BenchmarkRun struct {
 	ID                 uuid.UUID
 	RunGroupID         uuid.UUID
 	AgentAddress       string
+	ExpectedGenerators int
 	CommitHash         *string
 	Scenario           string
 	Status             string
@@ -26,6 +27,25 @@ type BenchmarkRun struct {
 	FinishedAt         *time.Time
 	CreatedAt          time.Time
 	ErrorMessage       *string
+}
+
+type BenchmarkRunResult struct {
+	Version           string
+	StartedAt         *time.Time
+	FinishedAt        time.Time
+	TotalTransactions *int64
+	Summary           PgbenchSummary
+	Samples           []BenchmarkSample
+	ErrorMessage      *string
+}
+
+type PgbenchSummary struct {
+	FailedTransactions *int64
+	DurationSeconds    *float64
+	DurationSource     string
+	TPS                *float64
+	TPSDefinition      string
+	LatencyAvgMS       *float64
 }
 
 type BenchmarkSample struct {

@@ -3,6 +3,7 @@ package parser
 import (
 	"errors"
 	"math"
+	"os"
 	"reflect"
 	"strconv"
 	"strings"
@@ -90,6 +91,7 @@ func TestValidateOutputTotalTransactions(t *testing.T) {
 				Version:           "17.2",
 				Samples:           []models.BenchmarkSample{{IntervalSeconds: 1, NumTransactions: test.transactions}},
 				TotalTransactions: &test.total,
+				Summary:           validSummary(1),
 			}
 			if err := ValidateOutput(output, time.Second); (err == nil) != test.valid {
 				t.Fatalf("valid = %v, error = %v", test.valid, err)
@@ -153,9 +155,74 @@ func TestValidateOutput(t *testing.T) {
 			for _, sample := range test.samples {
 				total += sample.NumTransactions
 			}
-			err := ValidateOutput(PgbenchOutput{Version: test.version, Samples: test.samples, TotalTransactions: &total}, test.expected)
+			err := ValidateOutput(PgbenchOutput{Version: test.version, Samples: test.samples, TotalTransactions: &total, Summary: validSummary(sumIntervals(test.samples))}, test.expected)
 			if (err == nil) != test.valid {
 				t.Fatalf("valid = %v, error = %v", test.valid, err)
+			}
+		})
+	}
+}
+
+func validSummary(seconds float64) models.PgbenchSummary {
+	zero := int64(0)
+	return models.PgbenchSummary{FailedTransactions: &zero, DurationSeconds: &seconds, DurationSource: "requested", TPS: float64Pointer(1), TPSDefinition: "without initial connection time", LatencyAvgMS: float64Pointer(1)}
+}
+
+func sumIntervals(samples []models.BenchmarkSample) float64 {
+	var seconds float64
+	for _, sample := range samples {
+		seconds += sample.IntervalSeconds
+	}
+	return seconds
+}
+
+func TestRealPG16Output(t *testing.T) {
+	stdout, err := os.ReadFile("testdata/pg16.stdout")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stderr, err := os.ReadFile("testdata/pg16.stderr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, err := ParsePgbenchOutput(strings.NewReader(string(stdout)+string(stderr)), time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateOutput(output, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if *output.TotalTransactions != 13686 || *output.Summary.FailedTransactions != 0 || *output.Summary.DurationSeconds != 60 || *output.Summary.TPS != 228.086581 || *output.Summary.LatencyAvgMS != 17.533 {
+		t.Fatalf("unexpected summary: %+v", output)
+	}
+}
+
+func TestSummaryParsingAndValidation(t *testing.T) {
+	base := "pgbench (18.7)\nprogress: 5 s, 1 tps, lat 1 ms stddev 0, 0 failed\nprogress: 10 s, 1 tps, lat 1 ms stddev 0, 0 failed\nnumber of transactions actually processed: 10\nnumber of failed transactions: 0 (0.000%)\nduration: 10 s\nlatency average = 1 ms\ntps = 1 (without initial connection time)\n"
+	for _, test := range []struct {
+		name, text                  string
+		parseError, validationError bool
+	}{
+		{name: "complete", text: base},
+		{name: "actual preferred", text: strings.ReplaceAll(base, "duration: 10 s", "duration: 999 s") + "duration actually processed: 10 s\n"},
+		{name: "final failures", text: strings.ReplaceAll(base, "transactions: 0 (0.000%)", "transactions: 1 (1.000%)"), validationError: true},
+		{name: "missing failures", text: strings.ReplaceAll(base, "number of failed transactions: 0 (0.000%)\n", ""), validationError: true},
+		{name: "zero requested duration", text: strings.ReplaceAll(base, "duration: 10 s", "duration: 0 s"), parseError: true},
+		{name: "malformed tps", text: strings.ReplaceAll(base, "tps = 1 (", "tps = NaN ("), parseError: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			output, err := ParsePgbenchOutput(strings.NewReader(test.text), time.Time{})
+			if (err != nil) != test.parseError {
+				t.Fatalf("parse: %v", err)
+			}
+			if err != nil {
+				if !reflect.DeepEqual(output, PgbenchOutput{}) {
+					t.Fatalf("parse error retained typed output: %+v", output)
+				}
+				return
+			}
+			if err := ValidateOutput(output, 10*time.Second); (err != nil) != test.validationError {
+				t.Fatalf("validate: %v", err)
 			}
 		})
 	}
