@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"net"
@@ -25,6 +26,7 @@ import (
 const defaultDatabaseURL = "postgres://benchmarks:benchmarks@127.0.0.1:5433/benchmarks?sslmode=disable"
 
 func main() {
+	artifactsDir := flag.String("artifacts-dir", "./benchmark-artifacts", "raw benchmark output directory")
 	inputPath := flag.String("input", "", "pgbench output file for local file mode")
 	databaseURL := flag.String("database-url", os.Getenv("RESULTS_DATABASE_URL"), "results database URL")
 	scenario := flag.String("scenario", "pgbench", "benchmark scenario name")
@@ -96,9 +98,21 @@ func main() {
 	expected := time.Duration(*duration) * time.Second
 
 	if *agentList == "" {
-		runID := createRun(ctx, repository, run, "file")
-		parsed, err := parser.ParsePgbenchOutputFile(*inputPath, fileStart)
-		if !saveResult(ctx, repository, runID, "file", parsed, err, expected) {
+		data, err := os.ReadFile(*inputPath)
+		if err != nil {
+			fatal(err)
+		}
+		runIDs, err := repository.CreateRuns(ctx, run, []string{"file"})
+		if err != nil {
+			fatal(err)
+		}
+		groupDir, err := createArtifactGroup(*artifactsDir, run.RunGroupID, runIDs)
+		if err != nil {
+			failRun(repository, runIDs[0], err)
+			fatal(err)
+		}
+		parsed, err := parseFileResult(groupDir, runIDs[0], data, fileStart)
+		if !saveResult(ctx, repository, runIDs[0], "file", parsed, err, expected) {
 			os.Exit(1)
 		}
 		return
@@ -119,8 +133,19 @@ func main() {
 	if err := checkTarget(ctx, *host, *port, *db, *user); err != nil {
 		fatal(err)
 	}
-	for i, address := range agents {
-		generators[i].RunID = createRun(context.Background(), repository, run, address).String()
+	runIDs, err := repository.CreateRuns(ctx, run, agents)
+	if err != nil {
+		fatal(err)
+	}
+	groupDir, err := createArtifactGroup(*artifactsDir, run.RunGroupID, runIDs)
+	if err != nil {
+		for _, id := range runIDs {
+			failRun(repository, id, err)
+		}
+		fatal(err)
+	}
+	for i := range generators {
+		generators[i].RunID = runIDs[i].String()
 	}
 	results, runErr := client.RunMany(ctx, generators, client.RunRequest{
 		Scenario: *scenario, Host: *host, Port: uint32(*port), DB: *db, User: *user,
@@ -131,18 +156,9 @@ func main() {
 	}
 	saveCtx, cancelSave := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancelSave()
-	ok := runErr == nil
-	for i, generator := range generators {
-		runID := uuid.MustParse(generator.RunID)
-		if results == nil {
-			failRun(repository, runID, runErr)
-			continue
-		}
-		parsed, err := parseResult(results[i])
-		if !saveResult(saveCtx, repository, runID, generator.Address, parsed, err, expected) {
-			ok = false
-		}
-	}
+	ok := processResults(generators, results, runErr, groupDir, func(id uuid.UUID, agent string, parsed parser.PgbenchOutput, err error) bool {
+		return saveResult(saveCtx, repository, id, agent, parsed, err, expected)
+	})
 	if !ok {
 		os.Exit(1)
 	}
@@ -168,15 +184,35 @@ func parseAgents(list string) ([]string, error) {
 	return agents, nil
 }
 
-func createRun(ctx context.Context, repository *storage.PostgresRepository, run models.BenchmarkRun, agent string) uuid.UUID {
-	startedAt := time.Now().UTC()
-	run.ID = uuid.New()
-	run.AgentAddress = agent
-	run.StartedAt = &startedAt
-	if err := repository.CreateRun(ctx, run); err != nil {
-		fatal(err)
+func parseFileResult(groupDir string, runID uuid.UUID, data []byte, startedAt time.Time) (parser.PgbenchOutput, error) {
+	if err := writeRaw(groupDir, runID, string(data), ""); err != nil {
+		return parser.PgbenchOutput{}, err
 	}
-	return run.ID
+	return parser.ParsePgbenchOutput(strings.NewReader(string(data)), startedAt)
+}
+
+func processResults(generators []client.Generator, results []client.GeneratorResult, runErr error, groupDir string, save func(uuid.UUID, string, parser.PgbenchOutput, error) bool) bool {
+	if len(results) != len(generators) {
+		runErr = errors.Join(runErr, fmt.Errorf("got %d results for %d generators", len(results), len(generators)))
+	}
+	ok := runErr == nil
+	for i, generator := range generators {
+		id := uuid.MustParse(generator.RunID)
+		var parsed parser.PgbenchOutput
+		var err error
+		if i < len(results) {
+			result := results[i]
+			err = writeRaw(groupDir, id, result.Result.Stdout, result.Result.Stderr)
+			if err == nil {
+				parsed, err = parseResult(result)
+			}
+		}
+		err = errors.Join(err, runErr)
+		if !save(id, generator.Address, parsed, err) || err != nil {
+			ok = false
+		}
+	}
+	return ok
 }
 
 func parseResult(result client.GeneratorResult) (parser.PgbenchOutput, error) {
@@ -201,22 +237,31 @@ func parseResult(result client.GeneratorResult) (parser.PgbenchOutput, error) {
 }
 
 func saveResult(ctx context.Context, repository *storage.PostgresRepository, runID uuid.UUID, agent string, parsed parser.PgbenchOutput, err error, expected time.Duration) bool {
-	if err == nil {
-		err = repository.SaveRunInfo(ctx, runID, parsed.Version, parsed.Samples[0].IntervalStart, parsed.TotalTransactions)
+	return persistResult(ctx, repository.SaveResult, runID, agent, parsed, err, expected)
+}
+
+func persistResult(ctx context.Context, save func(context.Context, uuid.UUID, models.BenchmarkRunResult) error, runID uuid.UUID, agent string, parsed parser.PgbenchOutput, cause error, expected time.Duration) bool {
+	if cause == nil {
+		cause = parser.ValidateOutput(parsed, expected)
 	}
-	if err == nil {
-		err = repository.SaveSamples(ctx, runID, parsed.Samples)
+	result := models.BenchmarkRunResult{
+		Version: parsed.Version, FinishedAt: time.Now().UTC(), TotalTransactions: parsed.TotalTransactions,
+		Summary: parsed.Summary, Samples: parsed.Samples,
 	}
-	if err == nil {
-		err = parser.ValidateOutput(parsed, expected)
+	if len(parsed.Samples) > 0 {
+		startedAt := parsed.Samples[0].IntervalStart
+		result.StartedAt = &startedAt
 	}
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "run %s on %s failed: %v\n", runID, agent, err)
-		failRun(repository, runID, err)
+	if cause != nil {
+		message := cause.Error()
+		result.ErrorMessage = &message
+		fmt.Fprintf(os.Stderr, "run %s on %s failed: %v\n", runID, agent, cause)
+	}
+	if err := save(ctx, runID, result); err != nil {
+		fmt.Fprintf(os.Stderr, "save run %s on %s failed: %v\n", runID, agent, err)
 		return false
 	}
-	if err := repository.CompleteRun(ctx, runID, time.Now().UTC()); err != nil {
-		fmt.Fprintf(os.Stderr, "run %s on %s: %v\n", runID, agent, err)
+	if cause != nil {
 		return false
 	}
 	fmt.Printf("saved benchmark run %s on %s: %d samples\n", runID, agent, len(parsed.Samples))
@@ -224,7 +269,9 @@ func saveResult(ctx context.Context, repository *storage.PostgresRepository, run
 }
 
 func failRun(repository *storage.PostgresRepository, runID uuid.UUID, cause error) {
-	if err := repository.FailRun(context.Background(), runID, time.Now().UTC(), cause.Error()); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := repository.FailRun(ctx, runID, time.Now().UTC(), cause.Error()); err != nil {
 		fmt.Fprintf(os.Stderr, "also failed to mark run %s as failed: %v\n", runID, err)
 	}
 }
