@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/yandex/odyssey/benchmarks/worker/models"
@@ -61,6 +63,12 @@ func (r *PostgresRepository) Close() {
 }
 
 func (r *PostgresRepository) CreateRun(ctx context.Context, run models.BenchmarkRun) error {
+	return createRun(ctx, r.pool, run)
+}
+
+func createRun(ctx context.Context, db interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}, run models.BenchmarkRun) error {
 	args := run.PgbenchArgs
 	if args == nil {
 		args = map[string]any{}
@@ -85,15 +93,80 @@ func (r *PostgresRepository) CreateRun(ctx context.Context, run models.Benchmark
 	if !run.CreatedAt.IsZero() {
 		createdAt = run.CreatedAt
 	}
-	_, err = r.pool.Exec(ctx, createRunQuery,
+	_, err = db.Exec(ctx, createRunQuery,
 		run.ID, run.CommitHash, run.Scenario, run.Status, run.PgbenchVersion,
 		argsJSON, configJSON, environmentJSON, run.StartedAt, run.FinishedAt,
 		createdAt, run.ErrorMessage, run.EnvironmentID, run.OdysseyConfig,
 		run.OdysseyConfigHash, run.PostgresConfig, run.PostgresConfigHash,
-		run.RunGroupID, run.AgentAddress,
+		run.RunGroupID, run.AgentAddress, run.ExpectedGenerators,
 	)
 	if err != nil {
 		return fmt.Errorf("create benchmark run %s: %w", run.ID, err)
+	}
+	return nil
+}
+
+func (r *PostgresRepository) CreateRuns(ctx context.Context, run models.BenchmarkRun, agents []string) ([]uuid.UUID, error) {
+	if len(agents) == 0 {
+		return nil, fmt.Errorf("expected agents are empty")
+	}
+	seen := make(map[string]bool, len(agents))
+	for _, agent := range agents {
+		if strings.TrimSpace(agent) == "" || seen[agent] {
+			return nil, fmt.Errorf("empty or duplicate agent address %q", agent)
+		}
+		seen[agent] = true
+	}
+	if run.RunGroupID == uuid.Nil {
+		run.RunGroupID = uuid.New()
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin create runs transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	run.ExpectedGenerators = len(agents)
+	ids := make([]uuid.UUID, len(agents))
+	for i, agent := range agents {
+		run.ID = uuid.New()
+		run.AgentAddress = agent
+		if err := createRun(ctx, tx, run); err != nil {
+			return nil, err
+		}
+		ids[i] = run.ID
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit benchmark group %s: %w", run.RunGroupID, err)
+	}
+	return ids, nil
+}
+
+func (r *PostgresRepository) SaveResult(ctx context.Context, runID uuid.UUID, result models.BenchmarkRunResult) error {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin save result transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	status := "succeeded"
+	if result.ErrorMessage != nil {
+		status = "failed"
+	}
+	summary := result.Summary
+	tag, err := tx.Exec(ctx, saveResultQuery, runID, result.Version, result.StartedAt,
+		result.FinishedAt, result.TotalTransactions, summary.FailedTransactions,
+		summary.DurationSeconds, summary.DurationSource, summary.TPS, summary.TPSDefinition,
+		summary.LatencyAvgMS, status, result.ErrorMessage)
+	if err != nil {
+		return fmt.Errorf("save benchmark result %s: %w", runID, err)
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("%w: %s", ErrRunNotFound, runID)
+	}
+	if err := saveSamples(ctx, tx, runID, result.Samples); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit benchmark result %s: %w", runID, err)
 	}
 	return nil
 }
@@ -112,6 +185,16 @@ func (r *PostgresRepository) SaveSamples(ctx context.Context, runID uuid.UUID, s
 	if !exists {
 		return fmt.Errorf("%w: %s", ErrRunNotFound, runID)
 	}
+	if err := saveSamples(ctx, tx, runID, samples); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit samples for run %s: %w", runID, err)
+	}
+	return nil
+}
+
+func saveSamples(ctx context.Context, tx pgx.Tx, runID uuid.UUID, samples []models.BenchmarkSample) error {
 	if _, err := tx.Exec(ctx, deleteSamplesQuery, runID); err != nil {
 		return fmt.Errorf("delete existing samples for run %s: %w", runID, err)
 	}
@@ -124,7 +207,7 @@ func (r *PostgresRepository) SaveSamples(ctx context.Context, runID uuid.UUID, s
 			sample.TPS, sample.LatencyAvgMS, sample.LatencyStddevMS, sample.FailedTransactions,
 		}
 	}
-	_, err = tx.CopyFrom(
+	_, err := tx.CopyFrom(
 		ctx,
 		pgx.Identifier{"benchmark_samples"},
 		benchmarkSampleColumns,
@@ -133,9 +216,6 @@ func (r *PostgresRepository) SaveSamples(ctx context.Context, runID uuid.UUID, s
 	if err != nil {
 		return fmt.Errorf("save samples for run %s: %w", runID, err)
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit samples for run %s: %w", runID, err)
-	}
 	return nil
 }
 
@@ -143,6 +223,19 @@ func (r *PostgresRepository) SaveRunInfo(ctx context.Context, runID uuid.UUID, v
 	result, err := r.pool.Exec(ctx, `UPDATE benchmark_runs SET pgbench_version = $2, started_at = $3, total_transactions = $4 WHERE id = $1`, runID, version, startedAt, transactions)
 	if err != nil {
 		return fmt.Errorf("save run info %s: %w", runID, err)
+	}
+	if result.RowsAffected() != 1 {
+		return fmt.Errorf("%w: %s", ErrRunNotFound, runID)
+	}
+	return nil
+}
+
+func (r *PostgresRepository) SaveRunSummary(ctx context.Context, runID uuid.UUID, transactions *int64, summary models.PgbenchSummary) error {
+	result, err := r.pool.Exec(ctx, saveRunSummaryQuery, runID, transactions,
+		summary.FailedTransactions, summary.DurationSeconds, summary.DurationSource,
+		summary.TPS, summary.TPSDefinition, summary.LatencyAvgMS)
+	if err != nil {
+		return fmt.Errorf("save run summary %s: %w", runID, err)
 	}
 	if result.RowsAffected() != 1 {
 		return fmt.Errorf("%w: %s", ErrRunNotFound, runID)

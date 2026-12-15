@@ -18,7 +18,8 @@ CREATE TABLE IF NOT EXISTS benchmark_runs (
     postgres_config TEXT,
     postgres_config_sha256 TEXT,
     run_group_id UUID,
-    agent_address TEXT
+    agent_address TEXT,
+    expected_generators INTEGER
 );
 
 ALTER TABLE benchmark_runs
@@ -31,7 +32,24 @@ ALTER TABLE benchmark_runs
     ADD COLUMN IF NOT EXISTS postgres_config TEXT,
     ADD COLUMN IF NOT EXISTS postgres_config_sha256 TEXT,
     ADD COLUMN IF NOT EXISTS run_group_id UUID,
-    ADD COLUMN IF NOT EXISTS agent_address TEXT;
+    ADD COLUMN IF NOT EXISTS agent_address TEXT,
+    ADD COLUMN IF NOT EXISTS expected_generators INTEGER,
+    ADD COLUMN IF NOT EXISTS summary_failed_transactions BIGINT,
+    ADD COLUMN IF NOT EXISTS summary_duration_seconds DOUBLE PRECISION,
+    ADD COLUMN IF NOT EXISTS summary_duration_source TEXT,
+    ADD COLUMN IF NOT EXISTS summary_tps DOUBLE PRECISION,
+    ADD COLUMN IF NOT EXISTS summary_tps_definition TEXT,
+    ADD COLUMN IF NOT EXISTS summary_latency_avg_ms DOUBLE PRECISION;
+
+ALTER TABLE benchmark_runs DROP CONSTRAINT IF EXISTS benchmark_runs_summary_check;
+ALTER TABLE benchmark_runs
+    ADD CONSTRAINT benchmark_runs_summary_check CHECK (
+        summary_failed_transactions >= 0
+        AND (summary_duration_seconds > 0 AND summary_duration_seconds < 'Infinity'::float8)
+        AND summary_duration_source IN ('requested', 'actual')
+        AND (summary_tps >= 0 AND summary_tps < 'Infinity'::float8)
+        AND (summary_latency_avg_ms >= 0 AND summary_latency_avg_ms < 'Infinity'::float8)
+    );
 
 ALTER TABLE benchmark_runs DROP CONSTRAINT IF EXISTS benchmark_runs_status_check;
 ALTER TABLE benchmark_runs
@@ -68,33 +86,46 @@ ALTER TABLE benchmark_samples
     ADD CONSTRAINT benchmark_samples_failed_transactions_check CHECK (failed_transactions >= 0);
 
 CREATE OR REPLACE VIEW benchmark_groups AS
-WITH runs AS (
-    SELECT r.id,
-           r.run_group_id,
-           r.environment_id,
-           r.commit_hash,
-           r.status,
-           r.created_at,
-           r.total_transactions,
-           sum(s.num_transactions) AS sample_transactions,
-           sum(s.interval_seconds) AS seconds,
-           sum(s.latency_sum_us) AS latency_sum_us,
-           coalesce(sum(s.failed_transactions), 0) AS failed_transactions
+WITH groups AS (
+    SELECT r.run_group_id,
+           min(r.environment_id) AS environment_id,
+           min(r.commit_hash) AS commit_hash,
+           min(r.created_at) AS created_at,
+           count(*) AS generators,
+           count(*) FILTER (WHERE r.status = 'succeeded') AS succeeded,
+           coalesce(
+               count(*) = min(r.expected_generators)
+               AND count(r.expected_generators) = count(*)
+               AND min(r.expected_generators) > 0
+               AND min(r.expected_generators) = max(r.expected_generators)
+               AND count(DISTINCT r.agent_address) = count(*)
+               AND bool_and(r.status = 'succeeded'
+                   AND r.total_transactions IS NOT NULL
+                   AND r.summary_failed_transactions IS NOT NULL
+                   AND r.summary_failed_transactions = 0
+                   AND r.summary_duration_seconds IS NOT NULL
+                   AND r.summary_duration_source IS NOT NULL
+                   AND r.summary_tps IS NOT NULL
+                   AND r.summary_tps_definition IS NOT NULL
+                   AND r.summary_latency_avg_ms IS NOT NULL),
+               false) AS valid,
+           sum(r.total_transactions) AS total_transactions,
+           sum(r.summary_tps) AS tps,
+           sum(r.summary_latency_avg_ms * r.total_transactions) / NULLIF(sum(r.total_transactions), 0)::float8 AS latency_avg_ms,
+           sum(r.summary_failed_transactions) AS failed_transactions
     FROM benchmark_runs r
-    LEFT JOIN benchmark_samples s ON s.run_id = r.id
     WHERE r.run_group_id IS NOT NULL
-    GROUP BY r.id
+    GROUP BY r.run_group_id
 )
 SELECT run_group_id,
-       min(environment_id) AS environment_id,
-       min(commit_hash) AS commit_hash,
-       min(created_at) AS created_at,
-       count(*) AS generators,
-       count(*) FILTER (WHERE status = 'succeeded') AS succeeded,
-       bool_and(status = 'succeeded') AS valid,
-       sum(total_transactions) AS total_transactions,
-       sum(sample_transactions / NULLIF(seconds, 0)) AS tps,
-       sum(latency_sum_us)::float8 / NULLIF(sum(sample_transactions), 0) / 1000 AS latency_avg_ms,
-       sum(failed_transactions) AS failed_transactions
-FROM runs
-GROUP BY run_group_id;
+       environment_id,
+       commit_hash,
+       created_at,
+       generators,
+       succeeded,
+       valid,
+       CASE WHEN valid THEN total_transactions END AS total_transactions,
+       CASE WHEN valid THEN tps END AS tps,
+       CASE WHEN valid THEN latency_avg_ms END AS latency_avg_ms,
+       CASE WHEN valid THEN failed_transactions END AS failed_transactions
+FROM groups;
