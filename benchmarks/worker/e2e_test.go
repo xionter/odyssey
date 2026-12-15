@@ -99,6 +99,7 @@ func TestWorkerE2E(t *testing.T) {
 		t.Fatal(err)
 	}
 	schemaRepo.Close()
+	artifactsDir := t.TempDir()
 	run(filepath.Join(pgBin, "pgbench"), "-i", "-s", "1", "-h", "127.0.0.1", "-p", strconv.Itoa(pgPort), "-U", "postgres", "backend")
 	var exists bool
 	if err := db.QueryRow(ctx, "SELECT EXISTS (SELECT FROM pg_database WHERE datname = 'workload')").Scan(&exists); err != nil || exists {
@@ -168,6 +169,7 @@ storage "backend" {
 			"-db", database, "-user", "postgres", "-clients", "1", "-duration", "3", "-progress", "1",
 			"-commit-hash", "e2e", "-environment", environment,
 			"-odyssey-config", odysseyPath, "-postgres-config", pgPath,
+			"-artifacts-dir", artifactsDir,
 		}, extra...)
 	}
 	countRuns := func(t *testing.T, environment string) int64 {
@@ -213,7 +215,9 @@ storage "backend" {
 			}
 			return nil
 		})
-		cmd.Process.Signal(syscall.SIGTERM)
+		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+			t.Fatal(err)
+		}
 		done := make(chan error, 1)
 		go func() { done <- cmd.Wait() }()
 		select {
@@ -265,7 +269,10 @@ storage "backend" {
  array_agg(DISTINCT status), sum(total_transactions),
  bool_and(commit_hash = 'e2e' AND odyssey_config = $2 AND odyssey_config_sha256 = $3
  AND postgres_config = $4 AND postgres_config_sha256 = $5
- AND finished_at >= started_at AND pgbench_args->>'db' = 'workload')
+ AND finished_at >= started_at AND pgbench_args->>'db' = 'workload'
+  AND summary_failed_transactions = 0 AND summary_duration_seconds = 3
+  AND summary_duration_source = 'requested' AND summary_tps > 0
+  AND summary_tps_definition = 'without initial connection time' AND summary_latency_avg_ms >= 0)
  FROM benchmark_runs WHERE environment_id = $1`,
 		"success", odysseyConfig, fmt.Sprintf("%x", sha256.Sum256([]byte(odysseyConfig))),
 		pgConfig, fmt.Sprintf("%x", sha256.Sum256([]byte(pgConfig)))).Scan(
@@ -292,6 +299,42 @@ storage "backend" {
 	}
 	if transactions-before != *total {
 		t.Fatalf("backend transactions=%d, saved total=%d", transactions-before, *total)
+	}
+	var groupValid bool
+	if err := results.QueryRow(ctx, `SELECT g.valid AND g.generators = $1 AND g.succeeded = $1
+ AND g.total_transactions = r.total AND g.failed_transactions = 0
+ AND abs(g.tps - r.tps) < 1e-9 AND abs(g.latency_avg_ms - r.latency) < 1e-9
+ AND r.expected_count
+ FROM benchmark_groups g JOIN (
+ SELECT run_group_id, sum(total_transactions) AS total, sum(summary_tps) AS tps,
+ sum(summary_latency_avg_ms * total_transactions) / sum(total_transactions)::float8 AS latency,
+ bool_and(expected_generators = $1) AS expected_count
+ FROM benchmark_runs WHERE environment_id = 'success' GROUP BY run_group_id
+ ) r USING (run_group_id)`, genCount).Scan(&groupValid); err != nil || !groupValid {
+		t.Fatalf("success summary/view valid=%v error=%v", groupValid, err)
+	}
+	rows, err := results.Query(ctx, "SELECT run_group_id::text, id::text FROM benchmark_runs WHERE environment_id = 'success'")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var group, id string
+		if err := rows.Scan(&group, &id); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"stdout.log", "stderr.log"} {
+			data, err := os.ReadFile(filepath.Join(artifactsDir, group, id, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if name == "stdout.log" && !strings.Contains(string(data), "number of transactions actually processed:") {
+				t.Fatalf("missing raw summary: %s", data)
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
 	}
 }
 
