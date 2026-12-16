@@ -3,7 +3,6 @@ package parser
 import (
 	"errors"
 	"math"
-	"os"
 	"reflect"
 	"strconv"
 	"strings"
@@ -176,16 +175,17 @@ func sumIntervals(samples []models.BenchmarkSample) float64 {
 	return seconds
 }
 
-func TestRealPG16Output(t *testing.T) {
-	stdout, err := os.ReadFile("testdata/pg16.stdout")
-	if err != nil {
-		t.Fatal(err)
-	}
-	stderr, err := os.ReadFile("testdata/pg16.stderr")
-	if err != nil {
-		t.Fatal(err)
-	}
-	output, err := ParsePgbenchOutput(strings.NewReader(string(stdout)+string(stderr)), time.Time{})
+func TestPG16Summary(t *testing.T) {
+	const text = `pgbench (16.16 (Ubuntu 16.16-0ubuntu0.24.04.1), server 16.15)
+duration: 60 s
+number of transactions actually processed: 13686
+number of failed transactions: 0 (0.000%)
+latency average = 17.533 ms
+tps = 228.086581 (without initial connection time)
+progress: 30.0 s, 230.4 tps, lat 17.412 ms stddev 11.347, 0 failed
+progress: 60.0 s, 226.4 tps, lat 17.648 ms stddev 12.097, 0 failed
+`
+	output, err := ParsePgbenchOutput(strings.NewReader(text), time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
