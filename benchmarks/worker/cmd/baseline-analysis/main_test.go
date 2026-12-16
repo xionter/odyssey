@@ -1,0 +1,52 @@
+package main
+
+import (
+	"bytes"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+)
+
+func TestParseUUIDs(t *testing.T) {
+	const first = "11111111-1111-4111-8111-111111111111"
+	const second = "22222222-2222-4222-8222-222222222222"
+	ids, err := parseUUIDs(" " + first + ", " + second + " ")
+	if err != nil || len(ids) != 2 || ids[0] != uuid.MustParse(first) || ids[1] != uuid.MustParse(second) {
+		t.Fatalf("parseUUIDs = %v, %v", ids, err)
+	}
+	for _, input := range []string{"", " ", "not-a-uuid", first + ",", "," + second} {
+		if _, err := parseUUIDs(input); err == nil {
+			t.Errorf("parseUUIDs(%q) succeeded", input)
+		}
+	}
+}
+
+func TestRunRejectsInvalidInputBeforeDatabase(t *testing.T) {
+	t.Setenv("RESULTS_DATABASE_URL", "")
+	const first = "11111111-1111-4111-8111-111111111111"
+	const second = "22222222-2222-4222-8222-222222222222"
+	for _, test := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"missing baseline", nil, "baseline:"},
+		{"missing candidate", []string{"-baseline", first}, "candidate:"},
+		{"missing threshold", []string{"-baseline", first, "-candidate", second}, "threshold percent"},
+		{"invalid threshold", []string{"-baseline", first, "-candidate", second, "-threshold-percent", "NaN"}, "threshold percent"},
+		{"duplicate within side", []string{"-baseline", first + "," + first, "-candidate", second}, "duplicate group ID"},
+		{"duplicate across sides", []string{"-baseline", first, "-candidate", first}, "duplicate group ID"},
+		{"missing database", []string{"-baseline", first, "-candidate", second, "-threshold-percent", "5"}, "RESULTS_DATABASE_URL is required"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			if code := run(test.args, &stdout, &stderr); code != 4 {
+				t.Fatalf("exit code = %d, stderr = %q", code, stderr.String())
+			}
+			if stdout.Len() != 0 || !strings.Contains(stderr.String(), test.want) {
+				t.Fatalf("stdout = %q, stderr = %q; want %q", stdout.String(), stderr.String(), test.want)
+			}
+		})
+	}
+}
