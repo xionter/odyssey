@@ -129,3 +129,9 @@ SELECT run_group_id,
        CASE WHEN valid THEN latency_avg_ms END AS latency_avg_ms,
        CASE WHEN valid THEN failed_transactions END AS failed_transactions
 FROM groups;
+
+CREATE TABLE IF NOT EXISTS benchmark_comparisons (
+    id UUID PRIMARY KEY,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    report JSONB NOT NULL
+);
