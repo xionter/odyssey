@@ -75,17 +75,26 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if err := repository.EnsureSchema(ctx); err != nil {
 		return fail(err)
 	}
-	baseline, err := repository.LoadAnalysisGroups(ctx, baselineIDs)
+	baseline, err := repository.LoadChronologicalGroups(ctx, baselineIDs)
 	if err != nil {
 		return fail(fmt.Errorf("load baseline: %w", err))
 	}
-	candidate, err := repository.LoadAnalysisGroups(ctx, candidateIDs)
+	candidate, err := repository.LoadChronologicalGroups(ctx, candidateIDs)
 	if err != nil {
 		return fail(fmt.Errorf("load candidate: %w", err))
 	}
 	report, err := analysis.Compare(baseline, candidate, *threshold)
 	if err != nil {
 		return fail(err)
+	}
+	if report.Verdict == "regression" || report.Verdict == "no_regression" {
+		history, err := repository.LoadHistory(ctx, candidate[0])
+		if err != nil {
+			return fail(err)
+		}
+		if err := analysis.CheckHistory(&report, history); err != nil {
+			return fail(err)
+		}
 	}
 	comparisonID, err := repository.SaveComparison(ctx, report)
 	if err != nil {

@@ -17,15 +17,17 @@ type Group struct {
 }
 
 type Report struct {
-	Algorithm        string  `json:"algorithm"`
-	Baseline         []Group `json:"baseline"`
-	Candidate        []Group `json:"candidate"`
-	ThresholdPercent float64 `json:"threshold_percent"`
-	Verdict          string  `json:"verdict"`
-	Reason           string  `json:"reason"`
-	BaselineTPS      float64 `json:"baseline_tps"`
-	CandidateTPS     float64 `json:"candidate_tps"`
-	ChangePercent    float64 `json:"change_percent"`
+	ThresholdVerdict string         `json:"threshold_verdict,omitempty"`
+	EDPELT           *HistoryResult `json:"ed_pelt,omitempty"`
+	Algorithm        string         `json:"algorithm"`
+	Baseline         []Group        `json:"baseline"`
+	Candidate        []Group        `json:"candidate"`
+	ThresholdPercent float64        `json:"threshold_percent"`
+	Verdict          string         `json:"verdict"`
+	Reason           string         `json:"reason"`
+	BaselineTPS      float64        `json:"baseline_tps"`
+	CandidateTPS     float64        `json:"candidate_tps"`
+	ChangePercent    float64        `json:"change_percent"`
 }
 
 func Compare(baseline, candidate []Group, thresholdPercent float64) (Report, error) {
