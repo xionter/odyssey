@@ -2,12 +2,13 @@
 set -eu
 umask 077
 
-. ../bench.conf
+. "${BENCH_CONFIG:-../bench.conf}"
 export RESULTS_DATABASE_URL
 
 case "${1:-}" in
   baseline|candidate) series=../results/$1 ;;
-  *) echo 'Использование: sh bench.sh baseline|candidate' >&2; exit 1 ;;
+  run) series=${SERIES_DIR:?Не задан SERIES_DIR} ;;
+  *) echo 'Использование: sh bench.sh baseline|candidate|run' >&2; exit 1 ;;
 esac
 
 : "${ODYSSEY_COMMIT:?Не задан ODYSSEY_COMMIT}"
@@ -20,7 +21,7 @@ psql "$RESULTS_DATABASE_URL" -X -v ON_ERROR_STOP=1 -c \
 for number in 1 2 3; do
   echo "$number/3"
   ../bin/worker \
-    -agents "$AGENTS" -host "$ODYSSEY_HOST" -port 6432 \
+    -agents "$AGENTS" -host "$ODYSSEY_HOST" -port "${ODYSSEY_PORT:-6432}" \
     -db benchmark -user benchmark \
     -clients "$CLIENTS" -duration "$DURATION" -progress 5 \
     -stand "$STAND" -commit-hash "$ODYSSEY_COMMIT" \
