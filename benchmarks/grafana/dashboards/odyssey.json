@@ -1,0 +1,186 @@
+{
+  "uid": "odyssey-benchmarks",
+  "title": "Odyssey-benchmarks",
+  "schemaVersion": 41,
+  "version": 1,
+  "editable": false,
+  "timezone": "browser",
+  "refresh": "1m",
+  "time": {
+    "from": "now-7d",
+    "to": "now"
+  },
+  "tags": [
+    "odyssey",
+    "benchmarks"
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "environment",
+        "label": "Окружение",
+        "type": "query",
+        "datasource": {
+          "type": "postgres",
+          "uid": "benchmark-results"
+        },
+        "query": "SELECT DISTINCT environment_id AS __text, environment_id AS __value FROM benchmark_groups WHERE environment_id IS NOT NULL ORDER BY 1",
+        "definition": "SELECT DISTINCT environment_id AS __text, environment_id AS __value FROM benchmark_groups WHERE environment_id IS NOT NULL ORDER BY 1",
+        "refresh": 1,
+        "multi": true,
+        "includeAll": true,
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "options": []
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "TPS",
+      "type": "timeseries",
+      "datasource": {
+        "type": "postgres",
+        "uid": "benchmark-results"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "rawSql": "SELECT g.created_at AS time, g.tps AS value,\n       concat(left(g.commit_hash, 12), ' / ', g.run_group_id) AS metric\nFROM benchmark_groups g\nWHERE $__timeFilter(g.created_at) AND g.environment_id IN (${environment:sqlstring}) AND g.valid\nORDER BY 1",
+          "format": "time_series",
+          "rawQuery": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "custom": {
+            "drawStyle": "points",
+            "showPoints": "always",
+            "pointSize": 6
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "single"
+        },
+        "legend": {
+          "displayMode": "hidden"
+        }
+      }
+    },
+    {
+      "id": 2,
+      "title": "Средняя задержка",
+      "type": "timeseries",
+      "datasource": {
+        "type": "postgres",
+        "uid": "benchmark-results"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "rawSql": "SELECT g.created_at AS time, g.latency_avg_ms AS value,\n       concat(left(g.commit_hash, 12), ' / ', g.run_group_id) AS metric\nFROM benchmark_groups g\nWHERE $__timeFilter(g.created_at) AND g.environment_id IN (${environment:sqlstring}) AND g.valid\nORDER BY 1",
+          "format": "time_series",
+          "rawQuery": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "custom": {
+            "drawStyle": "points",
+            "showPoints": "always",
+            "pointSize": 6
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "single"
+        },
+        "legend": {
+          "displayMode": "hidden"
+        }
+      }
+    },
+    {
+      "id": 3,
+      "title": "Сравнения TPS",
+      "type": "table",
+      "datasource": {
+        "type": "postgres",
+        "uid": "benchmark-results"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 9,
+        "w": 24,
+        "h": 10
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "rawSql": "SELECT c.created_at AS \"Время\", c.id AS \"Сравнение\",\n c.report->'baseline'->0->>'commit' AS \"Baseline commit\",\n c.report->'candidate'->0->>'commit' AS \"Candidate commit\",\n (c.report->>'baseline_tps')::double precision AS \"Baseline TPS\",\n (c.report->>'candidate_tps')::double precision AS \"Candidate TPS\",\n (c.report->>'change_percent')::double precision AS \"Изменение, %\",\n (c.report->>'threshold_percent')::double precision AS \"Порог, %\",\n c.report->>'verdict' AS \"Вердикт\", c.report->>'reason' AS \"Причина\"\nFROM benchmark_comparisons c\nWHERE $__timeFilter(c.created_at)\n AND EXISTS (\n   SELECT 1 FROM jsonb_array_elements((c.report->'baseline') || (c.report->'candidate')) item\n   JOIN benchmark_groups g ON g.run_group_id::text = item->>'id'\n   WHERE g.environment_id IN (${environment:sqlstring})\n )\nORDER BY c.created_at DESC",
+          "format": "table",
+          "rawQuery": true
+        }
+      ],
+      "options": {
+        "showHeader": true
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 4,
+      "title": "Невалидные группы",
+      "type": "table",
+      "datasource": {
+        "type": "postgres",
+        "uid": "benchmark-results"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 19,
+        "w": 24,
+        "h": 10
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "rawSql": "SELECT g.created_at AS \"Время\", g.run_group_id AS \"Группа\",\n g.environment_id AS \"Окружение\", g.commit_hash AS \"Коммит\",\n g.generators AS \"Генераторов\", g.succeeded AS \"Успешных\",\n (SELECT string_agg(DISTINCT concat(r.agent_address, ': ', r.status,\n    CASE WHEN r.error_message IS NOT NULL THEN ' / ' || r.error_message ELSE '' END), '; ')\n  FROM benchmark_runs r WHERE r.run_group_id = g.run_group_id) AS \"Статусы\"\nFROM benchmark_groups g\nWHERE $__timeFilter(g.created_at) AND g.environment_id IN (${environment:sqlstring}) AND NOT g.valid\nORDER BY g.created_at DESC",
+          "format": "table",
+          "rawQuery": true
+        }
+      ],
+      "options": {
+        "showHeader": true
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    }
+  ]
+}
