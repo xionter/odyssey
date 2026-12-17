@@ -10,11 +10,11 @@ import (
 func TestLoadHistory(t *testing.T) {
 	r, ctx := resultRepository(t)
 	start := time.Now().UTC()
-	environment := uuid.NewString()
+	stand := uuid.NewString()
 	create := func(offset time.Duration) uuid.UUID {
 		t.Helper()
 		id, _ := createAnalysisGroup(t, r, ctx, "commit", 100)
-		_, err := r.pool.Exec(ctx, `UPDATE benchmark_runs SET created_at=$2, environment_id=$3 WHERE run_group_id=$1`, id, start.Add(offset), environment)
+		_, err := r.pool.Exec(ctx, `UPDATE benchmark_runs SET created_at=$2, stand_id=$3 WHERE run_group_id=$1`, id, start.Add(offset), stand)
 		if err != nil {
 			t.Fatal(err)
 		}

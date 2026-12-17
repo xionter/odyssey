@@ -6,13 +6,13 @@ CREATE TABLE IF NOT EXISTS benchmark_runs (
     pgbench_version TEXT,
     pgbench_args JSONB NOT NULL DEFAULT '{}'::jsonb,
     config JSONB NOT NULL DEFAULT '{}'::jsonb,
-    environment JSONB,
+    stand JSONB,
     started_at TIMESTAMPTZ,
     finished_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     error_message TEXT,
     total_transactions BIGINT,
-    environment_id TEXT,
+    stand_id TEXT,
     odyssey_config TEXT,
     odyssey_config_sha256 TEXT,
     postgres_config TEXT,
@@ -22,11 +22,27 @@ CREATE TABLE IF NOT EXISTS benchmark_runs (
     expected_generators INTEGER
 );
 
+DO $$
+BEGIN
+    IF EXISTS (SELECT FROM information_schema.columns
+               WHERE table_schema = current_schema() AND table_name = 'benchmark_runs' AND column_name = 'environment_id') THEN
+        ALTER TABLE benchmark_runs RENAME COLUMN environment_id TO stand_id;
+    END IF;
+    IF EXISTS (SELECT FROM information_schema.columns
+               WHERE table_schema = current_schema() AND table_name = 'benchmark_runs' AND column_name = 'environment') THEN
+        ALTER TABLE benchmark_runs RENAME COLUMN environment TO stand;
+    END IF;
+    IF EXISTS (SELECT FROM information_schema.columns
+               WHERE table_schema = current_schema() AND table_name = 'benchmark_groups' AND column_name = 'environment_id') THEN
+        ALTER VIEW benchmark_groups RENAME COLUMN environment_id TO stand_id;
+    END IF;
+END $$;
+
 ALTER TABLE benchmark_runs
     ADD COLUMN IF NOT EXISTS config JSONB NOT NULL DEFAULT '{}'::jsonb,
-    ADD COLUMN IF NOT EXISTS environment JSONB,
+    ADD COLUMN IF NOT EXISTS stand JSONB,
     ADD COLUMN IF NOT EXISTS total_transactions BIGINT,
-    ADD COLUMN IF NOT EXISTS environment_id TEXT,
+    ADD COLUMN IF NOT EXISTS stand_id TEXT,
     ADD COLUMN IF NOT EXISTS odyssey_config TEXT,
     ADD COLUMN IF NOT EXISTS odyssey_config_sha256 TEXT,
     ADD COLUMN IF NOT EXISTS postgres_config TEXT,
@@ -88,7 +104,7 @@ ALTER TABLE benchmark_samples
 CREATE OR REPLACE VIEW benchmark_groups AS
 WITH groups AS (
     SELECT r.run_group_id,
-           min(r.environment_id) AS environment_id,
+           min(r.stand_id) AS stand_id,
            min(r.commit_hash) AS commit_hash,
            min(r.created_at) AS created_at,
            count(*) AS generators,
@@ -118,7 +134,7 @@ WITH groups AS (
     GROUP BY r.run_group_id
 )
 SELECT run_group_id,
-       environment_id,
+       stand_id,
        commit_hash,
        created_at,
        generators,

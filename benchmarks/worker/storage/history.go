@@ -32,7 +32,7 @@ func (r *PostgresRepository) LoadChronologicalGroups(ctx context.Context, ids []
 func (r *PostgresRepository) LoadHistory(ctx context.Context, candidate analysis.Group) ([]analysis.Group, error) {
 	rows, err := r.pool.Query(ctx, `SELECT g.run_group_id FROM benchmark_groups g
 		JOIN benchmark_groups candidate ON candidate.run_group_id = $1
-		WHERE g.created_at < candidate.created_at AND g.environment_id = candidate.environment_id
+		WHERE g.created_at < candidate.created_at AND g.stand_id = candidate.stand_id
 		ORDER BY g.created_at DESC, g.run_group_id DESC`, candidate.ID)
 	if err != nil {
 		return nil, fmt.Errorf("query history groups: %w", err)

@@ -7,7 +7,7 @@ import (
 )
 
 type BenchmarkRun struct {
-	EnvironmentID      string
+	StandID            string
 	OdysseyConfig      string
 	OdysseyConfigHash  string
 	PostgresConfig     string
@@ -22,7 +22,7 @@ type BenchmarkRun struct {
 	PgbenchVersion     *string
 	PgbenchArgs        map[string]any
 	Config             map[string]any
-	Environment        map[string]any
+	Stand              map[string]any
 	StartedAt          *time.Time
 	FinishedAt         *time.Time
 	CreatedAt          time.Time

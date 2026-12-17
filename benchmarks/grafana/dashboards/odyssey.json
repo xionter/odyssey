@@ -17,15 +17,15 @@
   "templating": {
     "list": [
       {
-        "name": "environment",
-        "label": "Окружение",
+        "name": "stand",
+        "label": "Стенд",
         "type": "query",
         "datasource": {
           "type": "postgres",
           "uid": "benchmark-results"
         },
-        "query": "SELECT DISTINCT environment_id AS __text, environment_id AS __value FROM benchmark_groups WHERE environment_id IS NOT NULL ORDER BY 1",
-        "definition": "SELECT DISTINCT environment_id AS __text, environment_id AS __value FROM benchmark_groups WHERE environment_id IS NOT NULL ORDER BY 1",
+        "query": "SELECT DISTINCT stand_id AS __text, stand_id AS __value FROM benchmark_groups WHERE stand_id IS NOT NULL ORDER BY 1",
+        "definition": "SELECT DISTINCT stand_id AS __text, stand_id AS __value FROM benchmark_groups WHERE stand_id IS NOT NULL ORDER BY 1",
         "refresh": 1,
         "multi": true,
         "includeAll": true,
@@ -55,7 +55,7 @@
       "targets": [
         {
           "refId": "A",
-          "rawSql": "SELECT g.created_at AS time, g.tps AS value,\n       concat(left(g.commit_hash, 12), ' / ', g.run_group_id) AS metric\nFROM benchmark_groups g\nWHERE $__timeFilter(g.created_at) AND g.environment_id IN (${environment:sqlstring}) AND g.valid\nORDER BY 1",
+          "rawSql": "SELECT g.created_at AS time, g.tps AS value,\n       concat(left(g.commit_hash, 12), ' / ', g.run_group_id) AS metric\nFROM benchmark_groups g\nWHERE $__timeFilter(g.created_at) AND g.stand_id IN (${stand:sqlstring}) AND g.valid\nORDER BY 1",
           "format": "time_series",
           "rawQuery": true
         }
@@ -97,7 +97,7 @@
       "targets": [
         {
           "refId": "A",
-          "rawSql": "SELECT g.created_at AS time, g.latency_avg_ms AS value,\n       concat(left(g.commit_hash, 12), ' / ', g.run_group_id) AS metric\nFROM benchmark_groups g\nWHERE $__timeFilter(g.created_at) AND g.environment_id IN (${environment:sqlstring}) AND g.valid\nORDER BY 1",
+          "rawSql": "SELECT g.created_at AS time, g.latency_avg_ms AS value,\n       concat(left(g.commit_hash, 12), ' / ', g.run_group_id) AS metric\nFROM benchmark_groups g\nWHERE $__timeFilter(g.created_at) AND g.stand_id IN (${stand:sqlstring}) AND g.valid\nORDER BY 1",
           "format": "time_series",
           "rawQuery": true
         }
@@ -139,7 +139,7 @@
       "targets": [
         {
           "refId": "A",
-          "rawSql": "SELECT c.created_at AS \"Время\", c.id AS \"ID сравнения\",\n c.report->'baseline'->0->>'commit' AS \"Baseline commit\",\n c.report->'candidate'->0->>'commit' AS \"Candidate commit\",\n (c.report->>'baseline_tps')::double precision AS \"Baseline TPS\",\n (c.report->>'candidate_tps')::double precision AS \"Candidate TPS\",\n (c.report->>'change_percent')::double precision AS \"Изменение, %\",\n (c.report->>'threshold_percent')::double precision AS \"Порог, %\",\n c.report->'ed_pelt'->>'verdict' AS \"ED-PELT\",\n CASE WHEN c.report->'ed_pelt'->>'verdict' IN ('change_detected', 'regression')\n      THEN (c.report->'ed_pelt'->>'change_percent')::double precision END AS \"ED-PELT изменение, %\",\n c.report->>'verdict' AS \"Вердикт\", c.report->>'reason' AS \"Причина\"\nFROM benchmark_comparisons c\nWHERE $__timeFilter(c.created_at)\n AND EXISTS (\n   SELECT 1 FROM jsonb_array_elements((c.report->'baseline') || (c.report->'candidate')) item\n   JOIN benchmark_groups g ON g.run_group_id::text = item->>'id'\n   WHERE g.environment_id IN (${environment:sqlstring})\n )\nORDER BY c.created_at DESC",
+          "rawSql": "SELECT c.created_at AS \"Время\", c.id AS \"ID сравнения\",\n c.report->'baseline'->0->>'commit' AS \"Baseline commit\",\n c.report->'candidate'->0->>'commit' AS \"Candidate commit\",\n (c.report->>'baseline_tps')::double precision AS \"Baseline TPS\",\n (c.report->>'candidate_tps')::double precision AS \"Candidate TPS\",\n (c.report->>'change_percent')::double precision AS \"Изменение, %\",\n (c.report->>'threshold_percent')::double precision AS \"Порог, %\",\n c.report->'ed_pelt'->>'verdict' AS \"ED-PELT\",\n CASE WHEN c.report->'ed_pelt'->>'verdict' IN ('change_detected', 'regression')\n      THEN (c.report->'ed_pelt'->>'change_percent')::double precision END AS \"ED-PELT изменение, %\",\n c.report->>'verdict' AS \"Вердикт\", c.report->>'reason' AS \"Причина\"\nFROM benchmark_comparisons c\nWHERE $__timeFilter(c.created_at)\n AND EXISTS (\n   SELECT 1 FROM jsonb_array_elements((c.report->'baseline') || (c.report->'candidate')) item\n   JOIN benchmark_groups g ON g.run_group_id::text = item->>'id'\n   WHERE g.stand_id IN (${stand:sqlstring})\n )\nORDER BY c.created_at DESC",
           "format": "table",
           "rawQuery": true
         }
@@ -169,7 +169,7 @@
       "targets": [
         {
           "refId": "A",
-          "rawSql": "SELECT g.created_at AS \"Время\", g.run_group_id AS \"Группа\",\n g.environment_id AS \"Окружение\", g.commit_hash AS \"Коммит\",\n g.generators AS \"Генераторов\", g.succeeded AS \"Успешных\",\n (SELECT string_agg(DISTINCT concat(r.agent_address, ': ', r.status,\n    CASE WHEN r.error_message IS NOT NULL THEN ' / ' || r.error_message ELSE '' END), '; ')\n  FROM benchmark_runs r WHERE r.run_group_id = g.run_group_id) AS \"Статусы\"\nFROM benchmark_groups g\nWHERE $__timeFilter(g.created_at) AND g.environment_id IN (${environment:sqlstring}) AND NOT g.valid\nORDER BY g.created_at DESC",
+          "rawSql": "SELECT g.created_at AS \"Время\", g.run_group_id AS \"Группа\",\n g.stand_id AS \"Стенд\", g.commit_hash AS \"Коммит\",\n g.generators AS \"Генераторов\", g.succeeded AS \"Успешных\",\n (SELECT string_agg(DISTINCT concat(r.agent_address, ': ', r.status,\n    CASE WHEN r.error_message IS NOT NULL THEN ' / ' || r.error_message ELSE '' END), '; ')\n  FROM benchmark_runs r WHERE r.run_group_id = g.run_group_id) AS \"Статусы\"\nFROM benchmark_groups g\nWHERE $__timeFilter(g.created_at) AND g.stand_id IN (${stand:sqlstring}) AND NOT g.valid\nORDER BY g.created_at DESC",
           "format": "table",
           "rawQuery": true
         }
@@ -194,7 +194,7 @@
         "enable": true,
         "hide": false,
         "target": {
-          "rawSql": "SELECT g.created_at AS time,\n concat('ED-PELT: ', left(item->>'commit', 12)) AS text,\n 'ED-PELT' AS tags\nFROM benchmark_comparisons c\nCROSS JOIN LATERAL jsonb_array_elements_text(c.report->'ed_pelt'->'change_indexes') boundary\nCROSS JOIN LATERAL (\n SELECT ((c.report->'ed_pelt'->'history') || (c.report->'candidate'))->(boundary.value::int) AS item\n) point\nJOIN benchmark_groups g ON g.run_group_id::text = item->>'id'\nWHERE $__timeFilter(g.created_at)\n AND g.environment_id IN (${environment:sqlstring})\nGROUP BY g.run_group_id, g.created_at, item->>'commit'\nORDER BY 1",
+          "rawSql": "SELECT g.created_at AS time,\n concat('ED-PELT: ', left(item->>'commit', 12)) AS text,\n 'ED-PELT' AS tags\nFROM benchmark_comparisons c\nCROSS JOIN LATERAL jsonb_array_elements_text(c.report->'ed_pelt'->'change_indexes') boundary\nCROSS JOIN LATERAL (\n SELECT ((c.report->'ed_pelt'->'history') || (c.report->'candidate'))->(boundary.value::int) AS item\n) point\nJOIN benchmark_groups g ON g.run_group_id::text = item->>'id'\nWHERE $__timeFilter(g.created_at)\n AND g.stand_id IN (${stand:sqlstring})\nGROUP BY g.run_group_id, g.created_at, item->>'commit'\nORDER BY 1",
           "format": "table",
           "rawQuery": true
         },

@@ -19,7 +19,7 @@ func TestReadRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	expected := fmt.Sprintf("%x", sha256.Sum256([]byte(content)))
-	if run.EnvironmentID != "local" || *run.CommitHash != "abc123" || run.OdysseyConfig != content || run.PostgresConfig != content || run.OdysseyConfigHash != expected || run.PostgresConfigHash != expected {
+	if run.StandID != "local" || *run.CommitHash != "abc123" || run.OdysseyConfig != content || run.PostgresConfig != content || run.OdysseyConfigHash != expected || run.PostgresConfigHash != expected {
 		t.Fatalf("unexpected metadata: %+v", run)
 	}
 	for _, args := range [][4]string{{"", "local", path, path}, {"abc", "", path, path}, {"abc", "local", "", path}, {"abc", "local", path, "missing"}} {

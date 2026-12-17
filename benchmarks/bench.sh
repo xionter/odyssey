@@ -23,7 +23,7 @@ for number in 1 2 3; do
     -agents "$AGENTS" -host "$ODYSSEY_HOST" -port 6432 \
     -db benchmark -user benchmark \
     -clients "$CLIENTS" -duration "$DURATION" -progress 5 \
-    -environment "$ENVIRONMENT" -commit-hash "$ODYSSEY_COMMIT" \
+    -stand "$STAND" -commit-hash "$ODYSSEY_COMMIT" \
     -odyssey-config "$series/odyssey.conf" \
     -postgres-config "$series/postgres.csv" \
     -artifacts-dir "$series/$number" > "$series/$number.log" 2>&1 || {

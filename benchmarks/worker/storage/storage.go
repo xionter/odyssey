@@ -85,9 +85,9 @@ func createRun(ctx context.Context, db interface {
 	if err != nil {
 		return fmt.Errorf("marshal benchmark config: %w", err)
 	}
-	environmentJSON, err := json.Marshal(run.Environment)
+	standJSON, err := json.Marshal(run.Stand)
 	if err != nil {
-		return fmt.Errorf("marshal benchmark environment: %w", err)
+		return fmt.Errorf("marshal benchmark stand: %w", err)
 	}
 	var createdAt any
 	if !run.CreatedAt.IsZero() {
@@ -95,8 +95,8 @@ func createRun(ctx context.Context, db interface {
 	}
 	_, err = db.Exec(ctx, createRunQuery,
 		run.ID, run.CommitHash, run.Scenario, run.Status, run.PgbenchVersion,
-		argsJSON, configJSON, environmentJSON, run.StartedAt, run.FinishedAt,
-		createdAt, run.ErrorMessage, run.EnvironmentID, run.OdysseyConfig,
+		argsJSON, configJSON, standJSON, run.StartedAt, run.FinishedAt,
+		createdAt, run.ErrorMessage, run.StandID, run.OdysseyConfig,
 		run.OdysseyConfigHash, run.PostgresConfig, run.PostgresConfigHash,
 		run.RunGroupID, run.AgentAddress, run.ExpectedGenerators,
 	)

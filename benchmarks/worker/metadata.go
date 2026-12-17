@@ -9,9 +9,9 @@ import (
 	"github.com/yandex/odyssey/benchmarks/worker/models"
 )
 
-func readRun(commit, environment, odysseyPath, postgresPath string) (models.BenchmarkRun, error) {
-	if strings.TrimSpace(commit) == "" || strings.TrimSpace(environment) == "" {
-		return models.BenchmarkRun{}, fmt.Errorf("commit-hash and environment are required")
+func readRun(commit, stand, odysseyPath, postgresPath string) (models.BenchmarkRun, error) {
+	if strings.TrimSpace(commit) == "" || strings.TrimSpace(stand) == "" {
+		return models.BenchmarkRun{}, fmt.Errorf("commit-hash and stand are required")
 	}
 	odyssey, odysseyHash, err := readConfig(odysseyPath)
 	if err != nil {
@@ -23,7 +23,7 @@ func readRun(commit, environment, odysseyPath, postgresPath string) (models.Benc
 	}
 	return models.BenchmarkRun{
 		CommitHash:         &commit,
-		EnvironmentID:      environment,
+		StandID:            stand,
 		OdysseyConfig:      odyssey,
 		OdysseyConfigHash:  odysseyHash,
 		PostgresConfig:     postgres,

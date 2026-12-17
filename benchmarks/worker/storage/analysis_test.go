@@ -17,7 +17,7 @@ func createAnalysisGroup(t *testing.T, r *PostgresRepository, ctx context.Contex
 	id := uuid.New()
 	run := models.BenchmarkRun{
 		RunGroupID: id, CommitHash: &commit, Scenario: "pgbench", Status: "running",
-		EnvironmentID: "test-environment", OdysseyConfigHash: "odyssey-snapshot", PostgresConfigHash: "postgres-snapshot",
+		StandID: "test-stand", OdysseyConfigHash: "odyssey-snapshot", PostgresConfigHash: "postgres-snapshot",
 		PgbenchArgs: map[string]any{"clients": 4, "duration": 10, "progress": 1, "host": "pooler", "port": 6432,
 			"db": "bench", "user": "bench", "protocol": "simple", "workload": "tpcb-like", "warmup_seconds": 0},
 	}
@@ -97,7 +97,7 @@ func TestAnalysisRejectsDifferentProfiles(t *testing.T) {
 	r, ctx := resultRepository(t)
 	baselineID, _ := createAnalysisGroup(t, r, ctx, "baseline", 100)
 	candidateID, _ := createAnalysisGroup(t, r, ctx, "candidate", 110)
-	if _, err := r.pool.Exec(ctx, "UPDATE benchmark_runs SET environment_id = 'other' WHERE run_group_id = $1", candidateID); err != nil {
+	if _, err := r.pool.Exec(ctx, "UPDATE benchmark_runs SET stand_id = 'other' WHERE run_group_id = $1", candidateID); err != nil {
 		t.Fatal(err)
 	}
 	groups, err := r.LoadAnalysisGroups(ctx, []uuid.UUID{baselineID, candidateID})
