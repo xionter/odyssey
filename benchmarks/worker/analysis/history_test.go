@@ -33,7 +33,7 @@ func TestCheckHistory(t *testing.T) {
 	}
 }
 
-func TestHistoryRegressionOverridesBaseline(t *testing.T) {
+func TestHistoryDeterminesVerdict(t *testing.T) {
 	baseline := groups("base", 100, 100, 100)
 	candidate := groups("candidate", 100, 100, 100)
 	report, err := Compare(baseline, candidate, 10)

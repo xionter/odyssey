@@ -15,17 +15,18 @@ type HistoryResult struct {
 	ChangePercent float64 `json:"change_percent"`
 }
 
-// CheckHistory adds ED-PELT evidence to a baseline comparison. History must be
+// CheckHistory determines the verdict using ED-PELT. History must be
 // valid, compatible, chronological and strictly before Candidate. Indexes refer to history+candidate.
 // A drop in a segment starting within Candidate also makes the report regression.
 func CheckHistory(report *Report, history []Group) error {
 	if report.Verdict != "regression" && report.Verdict != "no_regression" {
 		return nil
 	}
-	report.ThresholdVerdict = report.Verdict
 	result := &HistoryResult{History: history, Changes: []int{}, MinSegment: 3, Verdict: "insufficient_data"}
 	report.EDPELT = result
-	report.Algorithm = "mean_tps_threshold+ed_pelt"
+	report.Algorithm = "ed_pelt"
+	report.Verdict = "insufficient_data"
+	report.Reason = "at least three history observations are required"
 	if len(history) < result.MinSegment {
 		return nil
 	}
@@ -41,6 +42,8 @@ func CheckHistory(report *Report, history []Group) error {
 	}
 	result.Changes = changes
 	result.Verdict = "no_change_detected"
+	report.Verdict = "no_regression"
+	report.Reason = "ED-PELT detected no change"
 	for i, boundary := range changes {
 		if boundary < len(history) {
 			continue
@@ -63,6 +66,7 @@ func CheckHistory(report *Report, history []Group) error {
 		result.AfterTPS = mean(values[boundary:end])
 		result.ChangePercent = 100 * (result.AfterTPS - result.BeforeTPS) / result.BeforeTPS
 		result.Verdict = "change_detected"
+		report.Reason = "ED-PELT detected a change without a TPS drop exceeding the threshold"
 		if result.ChangePercent < -report.ThresholdPercent {
 			result.Verdict = "regression"
 			report.Verdict = "regression"

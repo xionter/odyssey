@@ -17,7 +17,6 @@ type Group struct {
 }
 
 type Report struct {
-	ThresholdVerdict string         `json:"threshold_verdict,omitempty"`
 	EDPELT           *HistoryResult `json:"ed_pelt,omitempty"`
 	Algorithm        string         `json:"algorithm"`
 	Baseline         []Group        `json:"baseline"`
@@ -31,7 +30,7 @@ type Report struct {
 }
 
 func Compare(baseline, candidate []Group, thresholdPercent float64) (Report, error) {
-	report := Report{Algorithm: "mean_tps_threshold", Baseline: baseline, Candidate: candidate, ThresholdPercent: thresholdPercent}
+	report := Report{Algorithm: "ed_pelt", Baseline: baseline, Candidate: candidate, ThresholdPercent: thresholdPercent}
 	if math.IsNaN(thresholdPercent) || math.IsInf(thresholdPercent, 0) || thresholdPercent <= 0 || thresholdPercent >= 100 {
 		return report, fmt.Errorf("threshold percent must be finite and between 0 and 100 exclusive")
 	}
@@ -70,12 +69,7 @@ func Compare(baseline, candidate []Group, thresholdPercent float64) (Report, err
 	}
 	report.BaselineTPS, report.CandidateTPS = means[0], means[1]
 	report.ChangePercent = 100 * (report.CandidateTPS - report.BaselineTPS) / report.BaselineTPS
-	if report.ChangePercent < -thresholdPercent {
-		report.Verdict = "regression"
-		report.Reason = "mean TPS drop exceeds the configured threshold"
-	} else {
-		report.Verdict = "no_regression"
-		report.Reason = "mean TPS drop does not exceed the configured threshold"
-	}
-	return report, nil
+	report.Verdict = "no_regression"
+	err := CheckHistory(&report, baseline)
+	return report, err
 }
