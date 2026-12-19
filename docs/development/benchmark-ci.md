@@ -1,65 +1,84 @@
-# Бенчмарки Odyssey в CI
+# CI benchmarks
 
-В текущем `master` `odyssey-worker` выполняет один прогон на уже запущенной Odyssey. Сборку и запуск версии под тестом выполняет CI-задача или оператор. Режим `-watch` из ранней версии описан в конце гайда.
+Use `odyssey-worker` to measure the performance of a running Odyssey instance
+with `pgbench`. The CI job builds and starts the Odyssey version under test, then
+invokes the worker once for each benchmark run.
 
-## Как проходит прогон
+---
+
+## Benchmark topology
 
 ```text
-                    [ CI-задача ]
-                          |
-                          | Собирает и запускает Odyssey,
-                          | затем запускает воркер
-                          v
-+----------------------------+              +-------------------------------+
-| ВМ с воркером и Odyssey    |              | ВМ генераторов нагрузки       |
-| 10.0.1.33                  |              | 10.0.1.5, 10.0.1.16, ...      |
-|                            |     gRPC     |                               |
-| odyssey-worker <-----------+------------->| load-generator-server :9000   |
-|      |                     |              |              |                |
-|      |                     |              |              v                |
-|      |   Odyssey :6432 <---+--------------+---------- pgbench             |
-+------+---------+-----------+              +-------------------------------+
+                       [ CI job ]
+                            |
+                            | builds and starts Odyssey,
+                            | then runs the worker
+                            v
++-----------------------------+              +--------------------------------+
+| Odyssey and worker VM       |              | Load generator VMs             |
+| 10.0.1.33                   |              | 10.0.1.5, 10.0.1.16, ...       |
+|                             |     gRPC     |                                |
+| odyssey-worker <------------+------------->| load-generator-server :9000    |
+|      |                      |              |              |                 |
+|      |                      |     SQL      |              v                 |
+|      |   Odyssey :6432 <----+--------------+-------- pgbench                |
++------+---------+------------+              +--------------------------------+
        |         |
-       |         +-- SQL ----------------> [ PostgreSQL / база нагрузки ]
-       |
-       +-- Метрики и метаданные --------> [ PostgreSQL / база результатов ]
+       |         +-- SQL -----------> [ PostgreSQL workload database ]
+       +-- Run data ----------------> [ PostgreSQL results database ]
 ```
 
-Воркера можно запускать на ВМ с тестовой Odyssey. Воркер проверяет доступность генераторов и наличие таблиц `pgbench` через Odyssey. Затем он готовит все генераторы, запускает нагрузку параллельно, разбирает вывод и сохраняет результаты. Один генератор выполняет один прогон за раз.
+The worker checks that each load generator is reachable and that the Odyssey
+route exposes the `pgbench` tables. It then starts the generators in parallel
+and collects their output. Each generator handles one run at a time.
 
-| Откуда | Куда |
-| --- | --- |
-| Воркер | gRPC-порт каждого генератора, например `10.0.1.5:9000` |
-| Воркер и все генераторы | SQL-порт Odyssey, например `10.0.1.33:6432` |
-| Odyssey | PostgreSQL с базой нагрузки |
-| Воркер | PostgreSQL с базой результатов, напрямую |
+The worker and all generators need access to Odyssey's SQL port. The worker
+also needs access to each generator's gRPC port and a direct connection to the
+results database. Odyssey connects to the workload database. The two databases
+can share a PostgreSQL instance.
 
-Ограничьте доступ к gRPC-порту адресом воркера. Генератор принимает gRPC без TLS и аутентификации. Для обеих баз можно использовать один тестовый экземпляр PostgreSQL.
+Restrict access to each gRPC port to the worker. `load-generator-server` serves
+gRPC without TLS or authentication.
 
-## 1. Собрать бинарники
+## Prerequisites
 
-На машине сборки нужен Go 1.26.5 или новее. Для сборки Odyssey нужны Git, C-компилятор, Make, CMake 3.16+, Flex, Bison и заголовки OpenSSL. Для запуска генератора на каждом хосте нужен `pgbench` в `PATH` сервисного пользователя.
+- Go 1.26.5 or later to build the worker and the load generator.
+- Git, a C compiler, Make, CMake 3.16 or later, Flex, Bison, and OpenSSL headers
+  to build Odyssey. See [Running things locally](local-runs.md).
+- PostgreSQL for the workload and results databases, and `psql` to inspect
+  results. Install the same version of `pgbench` in each generator's `PATH`.
+
+## Build the benchmark tools
+
+Run these commands from the root of the Odyssey checkout that contains
+`benchmarks/worker`.
 
 ```sh
-git clone https://github.com/xionter/odyssey.git "$HOME/odyssey"
-ODYSSEY_SRC="$HOME/odyssey"
+ODYSSEY_SRC="$PWD"
 mkdir -p "$HOME/bin"
 (
   cd "$ODYSSEY_SRC/benchmarks/worker"
   go build -o "$HOME/bin/odyssey-worker" .
   go build -o "$HOME/bin/load-generator-server" ./cmd/load-generator-server
 )
-"$HOME/bin/odyssey-worker" -help
-"$HOME/bin/load-generator-server" -help
 ```
 
-Замените URL на URL вашей копии репозитория. Скопируйте `odyssey-worker` на ВМ воркера и `load-generator-server` на каждый хост нагрузки. При сборке для другой архитектуры укажите целевые `GOOS` и `GOARCH`.
+Install `odyssey-worker` on the worker VM and `load-generator-server` on each
+generator VM. Use `-help` on either binary to see its options.
 
-## 2. Подготовить PostgreSQL
+## Set up PostgreSQL
 
-Для готового стенда создайте базу нагрузки `test` и базу результатов `bench_results`. Выполните `pgbench -i` напрямую на бэкенде. Роли, от которой Odyssey подключается к PostgreSQL, нужны права на таблицы `pgbench`. Генератор использует встроенный сценарий `tpcb-like`.
+Create a dedicated workload database (`benchmark` in this guide) and a results
+database (`bench_results`). Run `pgbench -i` directly against the workload
+database. This command recreates the `pgbench_*` tables. Make sure the role
+Odyssey uses for backend connections can read and write those tables. The
+generators run the built-in `tpcb-like` workload.
 
-На новой ВМ можно взять PostgreSQL и `pgbench` из пакетов или собрать их из исходников, например из ветки PostgreSQL 17. Для команды сборки ниже понадобятся C-компилятор, Make, Flex, Bison, заголовки Readline и zlib.
+### Create a local test cluster
+
+Install PostgreSQL and `pgbench` from packages, or build them from source.
+The PostgreSQL 17 build below requires a C compiler, Make, Flex, Bison, and
+the Readline and zlib development headers.
 
 ```sh
 git clone --depth=1 --branch REL_17_STABLE https://github.com/postgres/postgres.git "$HOME/postgres"
@@ -72,12 +91,13 @@ git clone --depth=1 --branch REL_17_STABLE https://github.com/postgres/postgres.
 export PATH="$HOME/postgres/pgsql/bin:$PATH"
 ```
 
-Для отдельного тестового экземпляра выполните под обычным пользователем Linux. В этом примере воркер, Odyssey и PostgreSQL работают на одной ВМ под тем же пользователем. PostgreSQL принимает подключения через Unix-сокет, а Odyssey слушает TCP.
+Run the following on the worker VM as an unprivileged user. This example runs
+PostgreSQL, Odyssey, and the worker under the same OS account and uses a private
+Unix socket directory for connections to PostgreSQL.
 
 ```sh
 CI_DIR="$HOME/odyssey-ci"
-mkdir -p -m 700 "$CI_DIR"
-mkdir -p -m 700 "$CI_DIR/locks"
+mkdir -p -m 700 "$CI_DIR" "$CI_DIR/locks"
 initdb -D "$CI_DIR/pgdata" --auth-local=peer --auth-host=scram-sha-256
 cat >> "$CI_DIR/pgdata/postgresql.conf" <<EOF
 
@@ -86,22 +106,26 @@ port = 5432
 unix_socket_directories = '$CI_DIR'
 EOF
 pg_ctl -D "$CI_DIR/pgdata" -l "$CI_DIR/postgres.log" -w start
-createdb -h "$CI_DIR" -p 5432 test
+createdb -h "$CI_DIR" -p 5432 benchmark
 createdb -h "$CI_DIR" -p 5432 bench_results
-LC_ALL=C pgbench -i -s 1 -h "$CI_DIR" -p 5432 test
+LC_ALL=C pgbench -i -s 1 -h "$CI_DIR" -p 5432 benchmark
 ```
 
-`pgbench -i` пересоздаёт таблицы `pgbench_*`. Используйте отдельную базу нагрузки. Масштаб `-s 1` подходит для проверки стенда. Для сравнения версий фиксируйте один масштаб, набор генераторов и параметры нагрузки.
+### Configure the results database
 
-Воркер применяет схему результатов при запуске. Для отдельной базы результатов укажите её прямой DSN через `RESULTS_DATABASE_URL` и используйте роль, которая может создавать объекты в схеме и изменять ранее созданные объекты. Для экземпляра из примера DSN выглядит так.
+Set `RESULTS_DATABASE_URL` to the direct connection URI for the results
+database. The worker applies its schema at startup. Use a PostgreSQL role
+that can create and alter objects in that schema. For the local cluster,
+use the same socket and OS account.
 
 ```sh
 export RESULTS_DATABASE_URL="postgresql:///bench_results?host=$CI_DIR&port=5432&sslmode=disable"
 ```
 
-## 3. Собрать и запустить версию Odyssey под тестом
+## Start the Odyssey version under test
 
-`TEST_REPO` должен указывать на checkout нужного коммита. Если собираете тот же checkout, что использовался для сборки воркера, задайте `TEST_REPO="$ODYSSEY_SRC"`.
+Point `TEST_REPO` at a checkout of the commit to benchmark. The example uses
+the checkout from the build step.
 
 ```sh
 TEST_REPO="$ODYSSEY_SRC"
@@ -109,7 +133,11 @@ make -C "$TEST_REPO" build_release
 ODYSSEY_COMMIT="$(git -C "$TEST_REPO" rev-parse HEAD)"
 ```
 
-На своём стенде используйте действующий `odyssey.conf` с маршрутом `test/rkhapov`. Для экземпляра с Unix-сокетом из предыдущего шага подойдёт такой конфиг. Для удалённых генераторов задайте частный IP ВМ с Odyssey в `ODYSSEY_HOST`. Для полностью локальной проверки замените его на `127.0.0.1`. Пример маршрута с `authentication "none"` рассчитан на изолированный тестовый стенд.
+Use an Odyssey configuration with a route for database `benchmark` and user
+`benchmark`. The following configuration connects to the local PostgreSQL
+cluster and listens on the worker VM's private IP. Replace the example address
+with your VM's address, or use `127.0.0.1` when all processes run on one VM.
+Use the sample route with `authentication "none"` on an isolated test network.
 
 ```sh
 ODYSSEY_HOST=10.0.1.33
@@ -132,59 +160,65 @@ storage "backend" {
   port 5432
 }
 
-database "test" {
-  user "rkhapov" {
+database "benchmark" {
+  user "benchmark" {
     authentication "none"
     storage "backend"
-    storage_db "test"
+    storage_db "benchmark"
     storage_user "$(id -un)"
     pool "transaction"
     pool_size 16
   }
 }
 EOF
+
+"$TEST_REPO/build/sources/odyssey" "$ODYSSEY_CONFIG" > "$CI_DIR/odyssey.log" 2>&1 &
 ```
 
-Запустите Odyssey в отдельном терминале на ВМ и проверьте маршрут с хоста генератора.
+To verify the setup, run `pgbench` directly from the PostgreSQL host and through
+Odyssey from a generator host. Use the same workload for both checks.
 
 ```sh
-"$HOME/odyssey/build/sources/odyssey" "$HOME/odyssey-ci/odyssey.conf"
+# On the PostgreSQL host, using the local cluster's socket.
+LC_ALL=C pgbench -n -h "$CI_DIR" -p 5432 -c 4 -T 10 -P 1 benchmark
+
+# On a generator host, using the Odyssey address.
+LC_ALL=C pgbench -n -h 10.0.1.33 -p 6432 -U benchmark -c 4 -T 10 -P 1 benchmark
 ```
 
-В команде выше для другого checkout используйте `$TEST_REPO/build/sources/odyssey`. Для короткой ручной проверки используйте один и тот же встроенный сценарий напрямую и через Odyssey.
+## Start the load generators
+
+Run `load-generator-server` on each generator VM. Set `LC_ALL=C` so `pgbench`
+prints the output format the worker expects. If the Odyssey route requires a
+password, configure `.pgpass` or `PGPASSFILE` on both the generator and worker
+hosts, since the worker also checks the route.
 
 ```sh
-# На ВМ PostgreSQL, напрямую через сокет из примера.
-LC_ALL=C pgbench -n -h "$CI_DIR" -p 5432 -c 4 -T 10 -P 1 test
-
-# На генераторе, через Odyssey. Для локального стенда подставьте 127.0.0.1.
-LC_ALL=C pgbench -n -h 10.0.1.33 -p 6432 -U rkhapov -c 4 -T 10 -P 1 test
-```
-
-## 4. Запустить генераторы
-
-На каждом хосте запускайте сервер от пользователя, которому доступен `pgbench`. Используйте одну версию `pgbench` на всех хостах. `LC_ALL=C` обеспечивает английский формат вывода, который разбирает воркер. При парольной аутентификации настройте `.pgpass` или `PGPASSFILE` для пользователя генератора и отдельно для воркера, который проверяет маршрут.
-
-```sh
-# Если pgbench установлен в системном PATH, строку export можно пропустить.
-export PATH="$HOME/postgres/pgsql/bin:$PATH"
 pgbench --version
 LC_ALL=C "$HOME/bin/load-generator-server" -address 10.0.1.5:9000
 ```
 
-`-address` задаёт адрес прослушивания. На втором генераторе укажите его IP, например `10.0.1.16:9000`. Значение по умолчанию `:9000` слушает на всех интерфейсах. Для локальной проверки достаточно `127.0.0.1:9000`.
+Use the local IP of each generator, such as `10.0.1.16:9000` on the second VM.
+`-address` defaults to `:9000`, which listens on all interfaces. For a
+single-VM setup, use `127.0.0.1:9000`.
 
-## 5. Запустить воркер
+## Run a benchmark
 
-На ВМ воркера задайте `-commit-hash` по коммиту **запущенной** Odyssey. Укажите два читаемых непустых снимка конфигурации. В примере используются файлы стенда из предыдущих шагов. Воркер записывает в БД полный текст переданных файлов и их SHA-256, поэтому для конфигов с секретами передавайте снимки с удалёнными секретами. Для PostgreSQL с настройками из нескольких файлов можно сохранить вывод `pg_settings`, запросив его у **бэкенда нагрузки**.
+On the worker VM, pass the commit hash of the running Odyssey instance and
+readable, nonempty configuration snapshots for Odyssey and the workload
+PostgreSQL instance. The worker stores the full contents and their SHA-256
+hashes in the results database. Remove secrets from the snapshots before
+passing them to the worker. For a PostgreSQL instance configured through
+multiple files, you can capture the effective settings from `pg_settings` on
+the workload instance.
 
 ```sh
 "$HOME/bin/odyssey-worker" \
   -agents 10.0.1.5:9000,10.0.1.16:9000 \
   -host "$ODYSSEY_HOST" \
   -port 6432 \
-  -db test \
-  -user rkhapov \
+  -db benchmark \
+  -user benchmark \
   -clients 4 \
   -duration 60 \
   -progress 1 \
@@ -195,27 +229,38 @@ LC_ALL=C "$HOME/bin/load-generator-server" -address 10.0.1.5:9000
   -artifacts-dir "$CI_DIR/artifacts"
 ```
 
-Для локальной проверки задайте `-agents 127.0.0.1:9000` и убедитесь, что `ODYSSEY_HOST` указывает на локальную Odyssey.
+For a single-VM setup, use `-agents 127.0.0.1:9000`. With two agents and
+`-clients 4`, the example runs eight clients in total.
 
-| Флаг | Назначение |
-| --- | --- |
-| `-agents` | Список уникальных gRPC-адресов `host:port` через запятую. Поддерживается один или несколько адресов. |
-| `-host`, `-port` | Адрес Odyssey, доступный воркеру и генераторам. По умолчанию `127.0.0.1:6432`. Воркер проверяет SQL-маршрут с `sslmode=disable`. |
-| `-db`, `-user` | Обязательные в gRPC-режиме клиентские имена базы и пользователя из маршрута Odyssey. |
-| `-clients` | Число клиентов **на генератор**. По умолчанию 1, диапазон 1–10000. В примере два генератора запускают 8 клиентов суммарно. |
-| `-duration`, `-progress` | Длительность и интервал метрик в секундах. По умолчанию 1 и 1. Длительность от 1 до 86400, интервал от 1 до длительности. Выберите интервал, который делит длительность, чтобы собрать метрики до конца прогона. |
-| `-commit-hash`, `-environment` | Обязательные метаданные. Для сравнимых прогонов на одном стенде используйте одинаковый идентификатор окружения. |
-| `-odyssey-config`, `-postgres-config` | Обязательные пути к снимкам конфигурации на машине воркера. |
-| `-database-url` | DSN базы результатов. Если флаг опущен, воркер читает `RESULTS_DATABASE_URL`. При пустом значении используется локальный DSN `postgres://benchmarks:benchmarks@127.0.0.1:5433/benchmarks?sslmode=disable`. |
-| `-artifacts-dir` | Каталог сырого вывода на машине воркера. По умолчанию `./benchmark-artifacts` относительно рабочей директории. |
-| `-scenario` | Поддерживаемое значение и значение по умолчанию `pgbench`. |
-| `-poll` | Интервал опроса статуса генераторов, по умолчанию `200ms`. |
+### Worker options
 
-Для импорта готового вывода передайте `-input <файл>` и `-started-at <RFC3339Nano>` вместо `-agents`. Объедините stdout и stderr при записи файла, чтобы сохранить итоговую сводку и строки `progress:`. Укажите фактические параметры нагрузки и те же обязательные метаданные и снимки конфигурации.
+| Flag | Default | Description |
+|------|---------|-------------|
+| `-agents` | — | Comma-separated list of one or more distinct gRPC addresses in `host:port` form. Required for a distributed run. |
+| `-host`, `-port` | `127.0.0.1`, `6432` | Odyssey endpoint reachable from the worker and generators. The worker's SQL check uses `sslmode=disable`. |
+| `-db`, `-user` | — | Client-facing database and user in the Odyssey route. Required with `-agents`. |
+| `-clients` | `1` | Number of clients per generator, from 1 to 10000. |
+| `-duration`, `-progress` | `1`, `1` | Run duration and progress interval in seconds. Duration is 1 to 86400 and the interval must be between 1 and the duration. Use an interval that divides the duration. |
+| `-commit-hash`, `-environment` | — | Required commit hash and environment identifier. Reuse the identifier when comparing runs on the same setup. |
+| `-odyssey-config`, `-postgres-config` | — | Required paths to configuration snapshots on the worker host. |
+| `-database-url` | `RESULTS_DATABASE_URL` | Direct connection URI for the results database. If empty, defaults to `postgres://benchmarks:benchmarks@127.0.0.1:5433/benchmarks?sslmode=disable`. |
+| `-artifacts-dir` | `./benchmark-artifacts` | Directory for raw logs, relative to the working directory when given as a relative path. |
+| `-scenario` | `pgbench` | Benchmark scenario. Only `pgbench` is supported. |
+| `-poll` | `200ms` | Interval between gRPC status checks. |
+| `-input`, `-started-at` | — | Saved `pgbench` output and measurement start time in RFC3339Nano format. Use these options in file import mode. |
 
-## 6. Проверить результаты
+To import a manual run, capture stdout and stderr together so the file includes
+the final summary and the `progress:` lines. Pass the file and start time with
+`-input` and `-started-at`, omit `-agents`, and supply the actual workload
+parameters, commit hash, environment, and configuration snapshots.
 
-При успехе воркер пишет `saved benchmark run <UUID> on <agent>` для каждого генератора. Сырой вывод лежит в `<artifacts-dir>/<run_group_id>/<run_id>/stdout.log` и `stderr.log`. В базе `benchmark_runs` хранит запись на генератор, `benchmark_samples` — метрики по интервалам, а представление `benchmark_groups` — сводку по всей группе.
+## Inspect benchmark results
+
+The worker prints `saved benchmark run <UUID> on <agent>` for each successful
+generator run. It writes `stdout.log` and `stderr.log` to
+`<artifacts-dir>/<run_group_id>/<run_id>/`. In PostgreSQL, `benchmark_runs`
+contains one row per generator, `benchmark_samples` holds per-interval
+metrics, and `benchmark_groups` summarizes each group.
 
 ```sh
 psql "$RESULTS_DATABASE_URL" -X -c '
@@ -226,21 +271,30 @@ psql "$RESULTS_DATABASE_URL" -X -c '
   FROM benchmark_runs ORDER BY created_at DESC LIMIT 10'
 ```
 
-Успешная группа имеет `valid = true`. Если генератор недоступен или таблицы нагрузки отсутствуют, воркер завершится с ошибкой до создания строк прогона. Если прогон уже начался, ищите причину в `error_message` и сырых логах. При ошибке записи в PostgreSQL логи остаются в каталоге артефактов. Повторный запуск создаёт новую группу.
+A complete, successful group has `valid = true`. An unreachable generator or
+missing `pgbench` tables cause the worker to exit before it creates any run
+rows. For failures during a run, check `error_message` and the raw logs. If a
+result write fails, the raw logs already written to the artifacts directory
+stay there. Running the worker again creates a new group.
 
-Для серий baseline и candidate запускайте скрипты из каталога `benchmarks/`.
+## Compare a baseline and candidate
 
-1. Выполните `sh build.sh`. Скрипт соберёт воркер и утилиту сравнения.
-2. Скопируйте `bench.conf.example` в `../bench.conf`. Для этого сценария нужен маршрут `benchmark/benchmark` на порту `6432`.
-3. Запустите `sh bench.sh baseline` и `sh bench.sh candidate` с соответствующей версией Odyssey и её хешем в `ODYSSEY_COMMIT`. Каждый запуск выполнит три прогона и сохранит идентификаторы групп.
-4. Выполните `sh compare.sh`. Скрипт запишет отчёт в `../results/comparison.json`.
+Keep the PostgreSQL scale, generator hosts, and workload settings consistent
+across the two series. Run the scripts from the `benchmarks/` directory.
 
-`bench.sh` снимает `pg_settings` через `RESULTS_DATABASE_URL`. Если база нагрузки на другом экземпляре, для её снимка используйте ручной запуск из шага 5.
+1. Run `sh build.sh` to build the worker and the comparison tool.
+2. Copy `bench.conf.example` to `../bench.conf` and set the addresses,
+   configuration path, and results database URI. The scripts use the
+   `benchmark` database and user on port `6432`.
+3. Start the baseline Odyssey version, set its hash in `ODYSSEY_COMMIT` in
+   `bench.conf`, and run `sh bench.sh baseline`. Start the candidate version,
+   update the hash, and run `sh bench.sh candidate`. Each series runs three
+   benchmarks and records their group IDs.
+4. Run `sh compare.sh` to write the comparison to
+   `../results/comparison.json`.
 
-## Ранний режим `-watch`
-
-Команда с `-watch` и `-agent` относится к реализации из коммита `761b14b9` (`ci v1`). Её набор флагов можно проверить командой `-help` у старого бинарника. В этом режиме монитор опрашивал вершину `-branch` в `-repository` каждые `-watch-poll`, собирал Odyssey в `-test-repo`, перезапускал её с `-odyssey-config`, затем запускал прогон на одном `-agent`. `-odyssey-pid-file` указывал на PID предыдущего процесса, `-odyssey-log` принимал stdout и stderr Odyssey, `-spool-dir` использовался для повторной отправки результатов.
-
-В раннем режиме `-test-repo` должен быть отдельной рабочей копией. Монитор выполнял в ней `git reset --hard` и `git clean -fdx` при каждой синхронизации, поэтому конфиг, файл состояния и результаты нужно было хранить снаружи. Монитор запоминал последний коммит и его статус в `-state-file`. Флаг `-retry-failed` разрешал повтор для того же коммита после ошибки.
-
-Собранный из текущего `master` воркер принимает `-agents` и `-artifacts-dir`. Чтобы запускать его при появлении нового коммита, настройте срабатывание своей CI-задачи на обновление ветки и выполняйте шаги сборки, запуска Odyssey и прогона в этой задаче. `-artifacts-dir` сохраняет сырые логи для диагностики, а за повторный запуск после сбоя отвечает CI-задача.
+`bench.sh` reads `pg_settings` from the instance in `RESULTS_DATABASE_URL`.
+If the workload and results databases are on different instances, invoke the
+worker directly with a snapshot from the workload instance. Pass the resulting
+group IDs to `baseline-analysis` with `-baseline` and `-candidate`, along with
+`-threshold-percent`.
