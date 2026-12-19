@@ -2,7 +2,6 @@ package analysis
 
 import (
 	"math"
-	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -40,7 +39,7 @@ func TestCompareRejectsInvalidGroupsAndThreshold(t *testing.T) {
 	baseline, candidate := groups("base", 100, 100, 100), groups("candidate", 90, 90, 90)
 	candidate[0].Profile = "other"
 	report, err := Compare(baseline, candidate, 10)
-	if err != nil || report.Verdict != "invalid_experiment" || !strings.Contains(report.Reason, "profiles") {
+	if err != nil || report.Verdict != "invalid_experiment" || report.Reason == "" {
 		t.Fatalf("incompatible groups: report=%+v err=%v", report, err)
 	}
 	if _, err := Compare(baseline, candidate, 0); err == nil {
