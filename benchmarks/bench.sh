@@ -2,6 +2,7 @@
 set -eu
 
 . ../bench.conf
+export RESULTS_DATABASE_URL
 series=../results/$1
 mkdir "$series"
 cp "$ODYSSEY_CONFIG" "$series/odyssey.conf"

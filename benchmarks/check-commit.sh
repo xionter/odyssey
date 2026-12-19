@@ -2,6 +2,7 @@
 set -eu
 
 . ../bench.conf
+export RESULTS_DATABASE_URL
 psql "$RESULTS_DATABASE_URL" -X -c \
   'COPY (SELECT name, setting, unit FROM pg_settings ORDER BY name) TO STDOUT WITH CSV HEADER' \
   > postgres.conf
