@@ -2,7 +2,7 @@
   "uid": "odyssey-benchmarks",
   "title": "Odyssey-benchmarks",
   "schemaVersion": 41,
-  "version": 2,
+  "version": 1,
   "editable": false,
   "timezone": "browser",
   "refresh": "1m",
