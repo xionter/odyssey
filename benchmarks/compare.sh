@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 umask 077
-. ../bench.conf
+. "${BENCH_CONFIG:-../bench.conf}"
 export RESULTS_DATABASE_URL
 
 [ -f ../results/baseline/complete ] && [ -f ../results/candidate/complete ] || {
@@ -18,6 +18,8 @@ code=0
   -threshold-percent "$THRESHOLD_PERCENT" -output "$report" || code=$?
 
 if [ -f "$report" ]; then
-  python3 -m json.tool "$report"
+  if ! command -v python3 >/dev/null 2>&1 || ! python3 -m json.tool "$report"; then
+    cat "$report" || true
+  fi
 fi
 exit "$code"

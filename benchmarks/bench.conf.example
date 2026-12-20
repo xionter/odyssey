@@ -10,4 +10,5 @@ RESULTS_DATABASE_URL='postgres://benchmark@127.0.0.1:5432/benchmark?sslmode=disa
 # ODYSSEY_CONFIG_SNAPSHOT=/path/to/odyssey-snapshot.conf
 CLIENTS=4
 DURATION=60
+# PROGRESS=5
 THRESHOLD_PERCENT=10

@@ -145,6 +145,7 @@ ODYSSEY_CONFIG="$CI_DIR/odyssey.conf"
 cat > "$ODYSSEY_CONFIG" <<EOF
 daemonize no
 log_to_stdout yes
+bindwith_reuseport no
 log_format "%p %t %l %m\n"
 locks_dir "$CI_DIR/locks"
 unix_socket_dir "$CI_DIR"
@@ -286,17 +287,17 @@ branch tip is unavailable, the job benchmarks the pushed tip.
 1. Register one Linux self-hosted runner with the `odyssey-benchmark` label
    on the VM that runs Odyssey. A single runner keeps jobs on the same
    benchmark stand from overlapping.
-2. Install the build prerequisites and the PostgreSQL client tools `psql`
-   and `pg_isready` on that VM. Start the load generators and prepare the
-   workload and results databases.
+2. Install the build prerequisites, `timeout`, and the PostgreSQL client tools
+   `psql` and `pg_isready` on that VM. Start the load generators and prepare
+   the workload and results databases.
 3. Copy `benchmarks/bench.conf.example` to
    `$HOME/.config/odyssey/bench.conf` for the runner account, or set the
    repository Actions variable `ODYSSEY_BENCH_CONFIG` to an absolute path
    to the configuration file on the runner. Set the generator addresses,
    `ODYSSEY_HOST`, and `RESULTS_DATABASE_URL` for the stand.
-4. Point `ODYSSEY_CONFIG` to an absolute path on the VM. Use `daemonize no`
-   and the `benchmark/benchmark` route on port `6432`. Leave this endpoint
-   free so the job can start each test instance.
+4. Point `ODYSSEY_CONFIG` to an absolute path on the VM. Use `daemonize no`,
+   `bindwith_reuseport no`, and the `benchmark/benchmark` route on port
+   `6432`. Leave this endpoint free so the job can start each test instance.
 
 For each commit, the job builds and starts Odyssey, waits for a successful
 SQL query, and invokes `sh bench.sh ci` for three runs. It sets
@@ -325,3 +326,9 @@ Set it when the workload and results databases use different PostgreSQL
 instances. By default the script uses `RESULTS_DATABASE_URL`. If the running
 Odyssey configuration contains secrets, set `ODYSSEY_CONFIG_SNAPSHOT` to a
 redacted copy for the results database.
+
+Set `PROGRESS` in `bench.conf` to change the progress interval in seconds.
+It defaults to 5 seconds, or 1 second for runs shorter than 5 seconds.
+Choose an interval that divides `DURATION` so `pgbench` reports progress
+through the end of the run. Configure credentials in `.pgpass` or the
+connection settings so the PostgreSQL client can connect without prompting.

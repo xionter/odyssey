@@ -20,8 +20,15 @@ scratch=$(mktemp -d "${RUNNER_TEMP:-/tmp}/odyssey-benchmark.XXXXXXXX")
 worktree="$scratch/source"
 odyssey_pid=
 cleanup() {
-  if [ -n "$odyssey_pid" ]; then
-    kill "$odyssey_pid" 2>/dev/null || true
+  if [ -n "$odyssey_pid" ] && kill -s TERM "$odyssey_pid" 2>/dev/null; then
+    remaining=35
+    while kill -0 "$odyssey_pid" 2>/dev/null && [ "$remaining" -gt 0 ]; do
+      sleep 1
+      remaining=$((remaining - 1))
+    done
+    if [ "$remaining" -eq 0 ] && kill -s KILL "$odyssey_pid" 2>/dev/null; then
+      echo "Odyssey did not stop after 35 seconds. Sent SIGKILL to PID $odyssey_pid." >&2
+    fi
     wait "$odyssey_pid" 2>/dev/null || true
   fi
   if [ -d "$worktree" ]; then
@@ -39,7 +46,7 @@ make -C "$worktree" build_release
 port_status=0
 pg_isready -q -h "$ODYSSEY_HOST" -p 6432 -d benchmark -U benchmark -t 2 || port_status=$?
 if [ "$port_status" -ne 2 ]; then
-  echo "Expected an unused Odyssey endpoint at $ODYSSEY_HOST:6432 (pg_isready exit $port_status)" >&2
+  echo "Expected no PostgreSQL server at $ODYSSEY_HOST:6432 (pg_isready exit $port_status)" >&2
   exit 1
 fi
 
@@ -48,7 +55,7 @@ odyssey_pid=$!
 
 attempt=0
 while kill -0 "$odyssey_pid" 2>/dev/null && [ "$attempt" -lt 30 ]; do
-  if PGCONNECT_TIMEOUT=2 PGSSLMODE=disable psql -w -XAt \
+  if PGCONNECT_TIMEOUT=2 PGSSLMODE=disable timeout -k 1s 5s psql -w -XAt \
     -h "$ODYSSEY_HOST" -p 6432 -d benchmark -U benchmark \
     -c 'SELECT 1' > "$run_dir/readiness.log" 2>&1 &&
     kill -0 "$odyssey_pid" 2>/dev/null; then

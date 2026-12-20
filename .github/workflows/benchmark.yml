@@ -40,7 +40,7 @@ jobs:
         status=0
         while IFS= read -r commit; do
           echo "::group::Benchmark $commit"
-          sh ci.sh "$commit" || status=1
+          sh ci.sh "$commit" </dev/null || status=1
           echo "::endgroup::"
         done < "$revisions"
         exit "$status"
