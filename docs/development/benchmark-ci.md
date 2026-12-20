@@ -277,6 +277,33 @@ rows. For failures during a run, check `error_message` and the raw logs. If a
 result write fails, the raw logs already written to the artifacts directory
 stay there. Running the worker again creates a new group.
 
+## Run on GitHub Actions
+
+The `CI benchmarks` workflow runs on pushes to `master`. It benchmarks each
+new commit on the branch's first-parent history in order. If the previous
+branch tip is unavailable, the job benchmarks the pushed tip.
+
+1. Register one Linux self-hosted runner with the `odyssey-benchmark` label
+   on the VM that runs Odyssey. A single runner keeps jobs on the same
+   benchmark stand from overlapping.
+2. Install the build prerequisites and the PostgreSQL client tools `psql`
+   and `pg_isready` on that VM. Start the load generators and prepare the
+   workload and results databases.
+3. Copy `benchmarks/bench.conf.example` to
+   `$HOME/.config/odyssey/bench.conf` for the runner account, or set the
+   repository Actions variable `ODYSSEY_BENCH_CONFIG` to an absolute path
+   to the configuration file on the runner. Set the generator addresses,
+   `ODYSSEY_HOST`, and `RESULTS_DATABASE_URL` for the stand.
+4. Point `ODYSSEY_CONFIG` to an absolute path on the VM. Use `daemonize no`
+   and the `benchmark/benchmark` route on port `6432`. Leave this endpoint
+   free so the job can start each test instance.
+
+For each commit, the job builds and starts Odyssey, waits for a successful
+SQL query, and invokes `sh bench.sh ci` for three runs. It sets
+`ODYSSEY_COMMIT` from the tested revision. The worker stores metrics in
+PostgreSQL and the workflow uploads the tested hashes and group IDs. A failed
+benchmark makes the job fail after it has attempted the other commits.
+
 ## Compare a baseline and candidate
 
 Keep the PostgreSQL scale, generator hosts, and workload settings consistent
@@ -293,8 +320,8 @@ across the two series. Run the scripts from the `benchmarks/` directory.
 4. Run `sh compare.sh` to write the comparison to
    `../results/comparison.json`.
 
-`bench.sh` reads `pg_settings` from the instance in `RESULTS_DATABASE_URL`.
-If the workload and results databases are on different instances, invoke the
-worker directly with a snapshot from the workload instance. Pass the resulting
-group IDs to `baseline-analysis` with `-baseline` and `-candidate`, along with
-`-threshold-percent`.
+`bench.sh` uses `WORKLOAD_DATABASE_URL` to read `pg_settings` when set.
+Set it when the workload and results databases use different PostgreSQL
+instances. By default the script uses `RESULTS_DATABASE_URL`. If the running
+Odyssey configuration contains secrets, set `ODYSSEY_CONFIG_SNAPSHOT` to a
+redacted copy for the results database.

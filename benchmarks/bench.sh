@@ -2,19 +2,28 @@
 set -eu
 umask 077
 
-. ../bench.conf
+. "${BENCH_CONFIG:-../bench.conf}"
 export RESULTS_DATABASE_URL
 
 case "${1:-}" in
-  baseline|candidate) series=../results/$1 ;;
-  *) echo 'Использование: sh bench.sh baseline|candidate' >&2; exit 1 ;;
+  baseline|candidate)
+    series=../results/$1
+    ;;
+  ci)
+    ODYSSEY_COMMIT="${2:?Pass the tested commit}"
+    series="${3:?Pass the output directory}"
+    ;;
+  *)
+    echo 'Usage: sh bench.sh baseline|candidate or sh bench.sh ci COMMIT OUTPUT_DIR' >&2
+    exit 1
+    ;;
 esac
 
-: "${ODYSSEY_COMMIT:?Не задан ODYSSEY_COMMIT}"
+: "${ODYSSEY_COMMIT:?Set ODYSSEY_COMMIT}"
 mkdir -p ../results
 mkdir "$series"
-cp "$ODYSSEY_CONFIG" "$series/odyssey.conf"
-psql "$RESULTS_DATABASE_URL" -X -v ON_ERROR_STOP=1 -c \
+cp "${ODYSSEY_CONFIG_SNAPSHOT:-$ODYSSEY_CONFIG}" "$series/odyssey.conf"
+psql "${WORKLOAD_DATABASE_URL:-$RESULTS_DATABASE_URL}" -X -v ON_ERROR_STOP=1 -c \
   'COPY (SELECT name, setting, unit FROM pg_settings ORDER BY name) TO STDOUT WITH CSV HEADER' > "$series/postgres.csv"
 
 for number in 1 2 3; do
