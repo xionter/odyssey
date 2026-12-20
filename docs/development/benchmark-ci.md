@@ -145,6 +145,7 @@ ODYSSEY_CONFIG="$CI_DIR/odyssey.conf"
 cat > "$ODYSSEY_CONFIG" <<EOF
 daemonize no
 log_to_stdout yes
+enable_online_restart no
 bindwith_reuseport no
 log_format "%p %t %l %m\n"
 locks_dir "$CI_DIR/locks"
@@ -296,8 +297,9 @@ branch tip is unavailable, the job benchmarks the pushed tip.
    to the configuration file on the runner. Set the generator addresses,
    `ODYSSEY_HOST`, and `RESULTS_DATABASE_URL` for the stand.
 4. Point `ODYSSEY_CONFIG` to an absolute path on the VM. Use `daemonize no`,
-   `bindwith_reuseport no`, and the `benchmark/benchmark` route on port
-   `6432`. Leave this endpoint free so the job can start each test instance.
+   `enable_online_restart no`, `bindwith_reuseport no`, and the
+   `benchmark/benchmark` route on port `6432`. Leave this endpoint free so
+   the job can start each test instance.
 
 For each commit, the job builds and starts Odyssey, waits for a successful
 SQL query, and invokes `sh bench.sh ci` for three runs. It sets
