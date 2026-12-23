@@ -4,8 +4,13 @@ ODYSSEY_CONFIG=/home/rkhapov/odyssey/odyssey.conf
 STAND=main
 ODYSSEY_COMMIT=
 RESULTS_DATABASE_URL='postgres://benchmark@127.0.0.1:5432/benchmark?sslmode=disable'
+# Set this if the workload and results use different PostgreSQL instances.
+# WORKLOAD_DATABASE_URL='postgres://benchmark@127.0.0.1:5432/benchmark?sslmode=disable'
+# Use a redacted snapshot if the running Odyssey configuration contains secrets.
+# ODYSSEY_CONFIG_SNAPSHOT=/path/to/odyssey-snapshot.conf
 CLIENTS=4
 DURATION=60
+# PROGRESS=5
 THRESHOLD_PERCENT=10
 ODYSSEY_PORT=6432
 WARMUP=30
