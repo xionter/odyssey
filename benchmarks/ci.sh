@@ -11,6 +11,10 @@ export BENCH_CONFIG
 : "${ODYSSEY_HOST:?Set ODYSSEY_HOST in the runner configuration}"
 : "${RESULTS_DATABASE_URL:?Set RESULTS_DATABASE_URL in the runner configuration}"
 
+# CI runs a direct PostgreSQL control series alongside the Odyssey series.
+DIRECT_PG_BASELINE="${DIRECT_PG_BASELINE:-1}"
+export DIRECT_PG_BASELINE
+
 mkdir -p ../results/ci
 run_dir=$(mktemp -d "../results/ci/$commit.XXXXXXXX")
 printf '%s\n' "$commit" > "$run_dir/commit"

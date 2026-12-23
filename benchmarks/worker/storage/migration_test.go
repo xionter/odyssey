@@ -116,7 +116,7 @@ FROM benchmark_runs GROUP BY run_group_id`); err != nil {
 	 WHERE r.id = $1`, runID).Scan(&originalRun, &originalSample); err != nil {
 		t.Fatal(err)
 	}
-	columns := []string{"summary_failed_transactions", "summary_duration_seconds", "summary_duration_source",
+	columns := []string{"endpoint", "summary_failed_transactions", "summary_duration_seconds", "summary_duration_source",
 		"summary_tps", "summary_tps_definition", "summary_latency_avg_ms", "expected_generators"}
 	if err := repository.EnsureSchema(ctx); err != nil {
 		t.Fatal(err)

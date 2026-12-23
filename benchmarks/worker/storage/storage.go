@@ -89,12 +89,16 @@ func createRun(ctx context.Context, db interface {
 	if err != nil {
 		return fmt.Errorf("marshal benchmark stand: %w", err)
 	}
+	endpoint := run.Endpoint
+	if endpoint == "" {
+		endpoint = "odyssey"
+	}
 	var createdAt any
 	if !run.CreatedAt.IsZero() {
 		createdAt = run.CreatedAt
 	}
 	_, err = db.Exec(ctx, createRunQuery,
-		run.ID, run.CommitHash, run.Scenario, run.Status, run.PgbenchVersion,
+		run.ID, run.CommitHash, run.Scenario, run.Status, endpoint, run.PgbenchVersion,
 		argsJSON, configJSON, standJSON, run.StartedAt, run.FinishedAt,
 		createdAt, run.ErrorMessage, run.StandID, run.OdysseyConfig,
 		run.OdysseyConfigHash, run.PostgresConfig, run.PostgresConfigHash,

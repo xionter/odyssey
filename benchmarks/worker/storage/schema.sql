@@ -3,6 +3,7 @@ CREATE TABLE IF NOT EXISTS benchmark_runs (
     commit_hash TEXT,
     scenario TEXT NOT NULL,
     status TEXT NOT NULL,
+    endpoint TEXT NOT NULL DEFAULT 'odyssey',
     pgbench_version TEXT,
     pgbench_args JSONB NOT NULL DEFAULT '{}'::jsonb,
     config JSONB NOT NULL DEFAULT '{}'::jsonb,
@@ -39,6 +40,7 @@ BEGIN
 END $$;
 
 ALTER TABLE benchmark_runs
+    ADD COLUMN IF NOT EXISTS endpoint TEXT NOT NULL DEFAULT 'odyssey',
     ADD COLUMN IF NOT EXISTS config JSONB NOT NULL DEFAULT '{}'::jsonb,
     ADD COLUMN IF NOT EXISTS stand JSONB,
     ADD COLUMN IF NOT EXISTS total_transactions BIGINT,
@@ -71,6 +73,11 @@ ALTER TABLE benchmark_runs DROP CONSTRAINT IF EXISTS benchmark_runs_status_check
 ALTER TABLE benchmark_runs
     ADD CONSTRAINT benchmark_runs_status_check
     CHECK (status IN ('queued', 'running', 'collecting', 'uploading', 'succeeded', 'failed', 'cancelled'));
+
+ALTER TABLE benchmark_runs DROP CONSTRAINT IF EXISTS benchmark_runs_endpoint_check;
+ALTER TABLE benchmark_runs
+    ADD CONSTRAINT benchmark_runs_endpoint_check
+    CHECK (endpoint IN ('odyssey', 'direct-pg'));
 
 ALTER TABLE benchmark_runs DROP CONSTRAINT IF EXISTS benchmark_runs_total_transactions_check;
 ALTER TABLE benchmark_runs
@@ -106,6 +113,7 @@ WITH groups AS (
     SELECT r.run_group_id,
            min(r.stand_id) AS stand_id,
            min(r.commit_hash) AS commit_hash,
+           min(r.endpoint) AS endpoint,
            min(r.created_at) AS created_at,
            count(*) AS generators,
            count(*) FILTER (WHERE r.status = 'succeeded') AS succeeded,
@@ -114,6 +122,7 @@ WITH groups AS (
                AND count(r.expected_generators) = count(*)
                AND min(r.expected_generators) > 0
                AND min(r.expected_generators) = max(r.expected_generators)
+               AND count(DISTINCT r.endpoint) = 1
                AND count(DISTINCT r.agent_address) = count(*)
                AND bool_and(r.status = 'succeeded'
                    AND r.total_transactions IS NOT NULL
@@ -143,7 +152,8 @@ SELECT run_group_id,
        CASE WHEN valid THEN total_transactions END AS total_transactions,
        CASE WHEN valid THEN tps END AS tps,
        CASE WHEN valid THEN latency_avg_ms END AS latency_avg_ms,
-       CASE WHEN valid THEN failed_transactions END AS failed_transactions
+       CASE WHEN valid THEN failed_transactions END AS failed_transactions,
+       endpoint
 FROM groups;
 
 CREATE TABLE IF NOT EXISTS benchmark_comparisons (

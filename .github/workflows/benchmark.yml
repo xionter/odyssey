@@ -52,3 +52,4 @@ jobs:
         path: |
           results/ci/**/commit
           results/ci/**/bench/groups
+          results/ci/**/bench/direct-pg-overhead.json

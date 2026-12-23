@@ -3,10 +3,10 @@ package storage
 const (
 	createRunQuery = `
 		INSERT INTO benchmark_runs
-			(id, commit_hash, scenario, status, pgbench_version, pgbench_args, config, stand, started_at, finished_at, created_at, error_message,
+			(id, commit_hash, scenario, status, endpoint, pgbench_version, pgbench_args, config, stand, started_at, finished_at, created_at, error_message,
 	             stand_id, odyssey_config, odyssey_config_sha256, postgres_config, postgres_config_sha256,
 	             run_group_id, agent_address, expected_generators)
-			VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb, $9, $10, COALESCE($11::timestamptz, NOW()), $12, $13, $14, $15, $16, $17, $18, $19, NULLIF($20, 0))
+			VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9::jsonb, $10, $11, COALESCE($12::timestamptz, NOW()), $13, $14, $15, $16, $17, $18, $19, $20, NULLIF($21, 0))
 			ON CONFLICT (id) DO NOTHING
 	`
 

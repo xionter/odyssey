@@ -13,4 +13,11 @@ DURATION=60
 # PROGRESS=5
 THRESHOLD_PERCENT=10
 ODYSSEY_PORT=6432
+# Direct PostgreSQL endpoint used for the CI control series. It must be
+# reachable from every load generator.
+# POSTGRES_HOST=10.0.1.33
+# POSTGRES_PORT=5432
+# DIRECT_PG_BASELINE=1
+# DIRECT_PG_BASELINE_RUNS=3
+# BENCHMARK_RUNS=6
 WARMUP=30

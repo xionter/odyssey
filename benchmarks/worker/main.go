@@ -30,6 +30,7 @@ func main() {
 	inputPath := flag.String("input", "", "pgbench output file for local file mode")
 	databaseURL := flag.String("database-url", os.Getenv("RESULTS_DATABASE_URL"), "results database URL")
 	scenario := flag.String("scenario", "pgbench", "benchmark scenario name")
+	endpoint := flag.String("endpoint", "odyssey", "benchmark endpoint: odyssey or direct-pg")
 	stand := flag.String("stand", "", "benchmark stand identifier")
 	odysseyConfig := flag.String("odyssey-config", "", "effective Odyssey configuration snapshot")
 	postgresConfig := flag.String("postgres-config", "", "effective PostgreSQL configuration snapshot")
@@ -66,6 +67,9 @@ func main() {
 	if *scenario != "pgbench" {
 		fatal(fmt.Errorf("only pgbench is supported"))
 	}
+	if *endpoint != "odyssey" && *endpoint != "direct-pg" {
+		fatal(fmt.Errorf("endpoint must be odyssey or direct-pg"))
+	}
 	if *duration == 0 || *duration > 86400 {
 		fatal(fmt.Errorf("duration must be between 1 and 86400"))
 	}
@@ -89,6 +93,7 @@ func main() {
 
 	run.RunGroupID = uuid.New()
 	run.Scenario = *scenario
+	run.Endpoint = *endpoint
 	run.Status = "running"
 	run.PgbenchArgs = map[string]any{
 		"clients": *clients, "duration": *duration, "progress": *progress,

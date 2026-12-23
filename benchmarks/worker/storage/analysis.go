@@ -30,6 +30,7 @@ func (r *PostgresRepository) loadAnalysisGroup(ctx context.Context, id uuid.UUID
 	group := analysis.Group{ID: id, Valid: true}
 	rows, err := r.pool.Query(ctx, `SELECT g.valid, g.tps, g.latency_avg_ms,
 		coalesce(r.commit_hash, ''), coalesce(r.stand_id, ''),
+		coalesce(r.endpoint, ''),
 		coalesce(r.odyssey_config_sha256, ''), coalesce(r.postgres_config_sha256, ''),
 		coalesce(r.pgbench_version, ''), r.scenario, r.pgbench_args,
 		r.expected_generators, coalesce(r.agent_address, ''),
@@ -47,10 +48,10 @@ func (r *PostgresRepository) loadAnalysisGroup(ctx context.Context, id uuid.UUID
 	for rows.Next() {
 		var valid bool
 		var tps, latency, duration *float64
-		var commit, stand, odysseyHash, postgresHash, version, scenario, agent, source, definition string
+		var commit, stand, endpoint, odysseyHash, postgresHash, version, scenario, agent, source, definition string
 		var argsJSON []byte
 		var expected *int
-		if err := rows.Scan(&valid, &tps, &latency, &commit, &stand,
+		if err := rows.Scan(&valid, &tps, &latency, &commit, &stand, &endpoint,
 			&odysseyHash, &postgresHash, &version, &scenario, &argsJSON,
 			&expected, &agent, &duration, &source, &definition); err != nil {
 			return group, fmt.Errorf("scan analysis group %s: %w", id, err)
@@ -64,7 +65,10 @@ func (r *PostgresRepository) loadAnalysisGroup(ctx context.Context, id uuid.UUID
 		if latency != nil {
 			group.LatencyMS = *latency
 		}
-		for _, value := range []string{commit, stand, odysseyHash, postgresHash, version, scenario, agent, source, definition} {
+		if len(agents) == 0 {
+			group.Endpoint = endpoint
+		}
+		for _, value := range []string{commit, stand, endpoint, odysseyHash, postgresHash, version, scenario, agent, source, definition} {
 			if strings.TrimSpace(value) == "" {
 				group.Valid = false
 			}
@@ -103,7 +107,7 @@ func (r *PostgresRepository) loadAnalysisGroup(ctx context.Context, id uuid.UUID
 		}
 		// Only stored configuration snapshots are compared, not live configuration.
 		profile, err := json.Marshal(map[string]any{
-			"stand": stand, "odyssey_config_sha256": odysseyHash,
+			"stand": stand, "endpoint": endpoint, "odyssey_config_sha256": odysseyHash,
 			"postgres_config_sha256": postgresHash, "pgbench_version": version,
 			"scenario": scenario, "pgbench_args": args, "expected_generators": expected,
 			"duration_source": source, "duration_seconds": requested, "tps_definition": definition,
@@ -118,6 +122,26 @@ func (r *PostgresRepository) loadAnalysisGroup(ctx context.Context, id uuid.UUID
 				expectedCount = *expected
 			}
 		} else if commit != group.Commit || !bytes.Equal(profile, firstProfile) {
+			group.Valid = false
+		}
+		workloadArgs := make(map[string]any, len(args))
+		for key, value := range args {
+			if key != "host" && key != "port" && key != "endpoint" {
+				workloadArgs[key] = value
+			}
+		}
+		workloadProfile, err := json.Marshal(map[string]any{
+			"stand": stand, "postgres_config_sha256": postgresHash, "pgbench_version": version,
+			"scenario": scenario, "pgbench_args": workloadArgs, "expected_generators": expected,
+			"duration_source": source, "duration_seconds": requested, "tps_definition": definition,
+		})
+		if err != nil {
+			return group, fmt.Errorf("encode workload profile %s: %w", id, err)
+		}
+		workloadHash := fmt.Sprintf("%x", sha256.Sum256(workloadProfile))
+		if group.WorkloadProfile == "" {
+			group.WorkloadProfile = workloadHash
+		} else if group.WorkloadProfile != workloadHash {
 			group.Valid = false
 		}
 		agents = append(agents, agent)
@@ -181,6 +205,14 @@ func positiveFinite(value float64) bool {
 }
 
 func (r *PostgresRepository) SaveComparison(ctx context.Context, report analysis.Report) (uuid.UUID, error) {
+	return r.saveComparison(ctx, report)
+}
+
+func (r *PostgresRepository) SaveOverheadComparison(ctx context.Context, report analysis.OverheadReport) (uuid.UUID, error) {
+	return r.saveComparison(ctx, report)
+}
+
+func (r *PostgresRepository) saveComparison(ctx context.Context, report any) (uuid.UUID, error) {
 	data, err := json.Marshal(report)
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("encode comparison report: %w", err)

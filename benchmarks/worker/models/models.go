@@ -7,6 +7,7 @@ import (
 )
 
 type BenchmarkRun struct {
+	Endpoint           string
 	StandID            string
 	OdysseyConfig      string
 	OdysseyConfigHash  string
