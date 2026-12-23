@@ -29,7 +29,7 @@ func (r *PostgresRepository) LoadAnalysisGroups(ctx context.Context, ids []uuid.
 func (r *PostgresRepository) loadAnalysisGroup(ctx context.Context, id uuid.UUID) (analysis.Group, error) {
 	group := analysis.Group{ID: id, Valid: true}
 	rows, err := r.pool.Query(ctx, `SELECT g.valid, g.tps, g.latency_avg_ms,
-		coalesce(r.commit_hash, ''), coalesce(r.environment_id, ''),
+		coalesce(r.commit_hash, ''), coalesce(r.stand_id, ''),
 		coalesce(r.odyssey_config_sha256, ''), coalesce(r.postgres_config_sha256, ''),
 		coalesce(r.pgbench_version, ''), r.scenario, r.pgbench_args,
 		r.expected_generators, coalesce(r.agent_address, ''),
@@ -47,10 +47,10 @@ func (r *PostgresRepository) loadAnalysisGroup(ctx context.Context, id uuid.UUID
 	for rows.Next() {
 		var valid bool
 		var tps, latency, duration *float64
-		var commit, environment, odysseyHash, postgresHash, version, scenario, agent, source, definition string
+		var commit, stand, odysseyHash, postgresHash, version, scenario, agent, source, definition string
 		var argsJSON []byte
 		var expected *int
-		if err := rows.Scan(&valid, &tps, &latency, &commit, &environment,
+		if err := rows.Scan(&valid, &tps, &latency, &commit, &stand,
 			&odysseyHash, &postgresHash, &version, &scenario, &argsJSON,
 			&expected, &agent, &duration, &source, &definition); err != nil {
 			return group, fmt.Errorf("scan analysis group %s: %w", id, err)
@@ -64,7 +64,7 @@ func (r *PostgresRepository) loadAnalysisGroup(ctx context.Context, id uuid.UUID
 		if latency != nil {
 			group.LatencyMS = *latency
 		}
-		for _, value := range []string{commit, environment, odysseyHash, postgresHash, version, scenario, agent, source, definition} {
+		for _, value := range []string{commit, stand, odysseyHash, postgresHash, version, scenario, agent, source, definition} {
 			if strings.TrimSpace(value) == "" {
 				group.Valid = false
 			}
@@ -103,7 +103,7 @@ func (r *PostgresRepository) loadAnalysisGroup(ctx context.Context, id uuid.UUID
 		}
 		// Only stored configuration snapshots are compared, not live configuration.
 		profile, err := json.Marshal(map[string]any{
-			"environment": environment, "odyssey_config_sha256": odysseyHash,
+			"stand": stand, "odyssey_config_sha256": odysseyHash,
 			"postgres_config_sha256": postgresHash, "pgbench_version": version,
 			"scenario": scenario, "pgbench_args": args, "expected_generators": expected,
 			"duration_source": source, "duration_seconds": requested, "tps_definition": definition,

@@ -30,7 +30,7 @@ func main() {
 	inputPath := flag.String("input", "", "pgbench output file for local file mode")
 	databaseURL := flag.String("database-url", os.Getenv("RESULTS_DATABASE_URL"), "results database URL")
 	scenario := flag.String("scenario", "pgbench", "benchmark scenario name")
-	environment := flag.String("environment", "", "benchmark environment identifier")
+	stand := flag.String("stand", "", "benchmark stand identifier")
 	odysseyConfig := flag.String("odyssey-config", "", "effective Odyssey configuration snapshot")
 	postgresConfig := flag.String("postgres-config", "", "effective PostgreSQL configuration snapshot")
 	startTime := flag.String("started-at", "", "measurement start in RFC3339Nano for file import")
@@ -59,7 +59,7 @@ func main() {
 	if err != nil {
 		fatal(err)
 	}
-	run, err := readRun(*commitHash, *environment, *odysseyConfig, *postgresConfig)
+	run, err := readRun(*commitHash, *stand, *odysseyConfig, *postgresConfig)
 	if err != nil {
 		fatal(err)
 	}

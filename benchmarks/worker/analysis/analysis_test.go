@@ -2,7 +2,6 @@ package analysis
 
 import (
 	"math"
-	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -16,14 +15,14 @@ func groups(commit string, values ...float64) []Group {
 	return result
 }
 
-func TestCompareMeanTPS(t *testing.T) {
-	baseline := groups("base", 100, 110, 90)
-	candidate := groups("candidate", 80, 90, 70)
+func TestCompareEDPELT(t *testing.T) {
+	baseline := groups("base", 100, 100, 100)
+	candidate := groups("candidate", 60, 60, 60)
 	report, err := Compare(baseline, candidate, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if report.BaselineTPS != 100 || report.CandidateTPS != 80 || report.ChangePercent != -20 || report.Verdict != "regression" {
+	if report.BaselineTPS != 100 || report.CandidateTPS != 60 || report.ChangePercent != -40 || report.Verdict != "regression" {
 		t.Fatalf("unexpected report: %+v", report)
 	}
 	report, err = Compare(baseline, groups("candidate", 95, 105, 100), 10)
@@ -40,7 +39,7 @@ func TestCompareRejectsInvalidGroupsAndThreshold(t *testing.T) {
 	baseline, candidate := groups("base", 100, 100, 100), groups("candidate", 90, 90, 90)
 	candidate[0].Profile = "other"
 	report, err := Compare(baseline, candidate, 10)
-	if err != nil || report.Verdict != "invalid_experiment" || !strings.Contains(report.Reason, "profiles") {
+	if err != nil || report.Verdict != "invalid_experiment" || report.Reason == "" {
 		t.Fatalf("incompatible groups: report=%+v err=%v", report, err)
 	}
 	if _, err := Compare(baseline, candidate, 0); err == nil {

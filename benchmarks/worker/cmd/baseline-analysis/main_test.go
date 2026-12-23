@@ -31,8 +31,12 @@ func TestRunRejectsInvalidInputBeforeDatabase(t *testing.T) {
 		args []string
 		want string
 	}{
-		{"missing baseline", nil, "baseline:"},
-		{"missing candidate", []string{"-baseline", first}, "candidate:"},
+		{"missing candidate", nil, "candidate:"},
+		{"invalid baseline", []string{"-baseline", "not-a-uuid", "-candidate", second}, "baseline:"},
+		{"candidate only missing threshold", []string{"-candidate", second}, "threshold percent"},
+		{"candidate only missing database", []string{"-candidate", second, "-threshold-percent", "5"}, "RESULTS_DATABASE_URL is required"},
+		{"candidate only duplicate", []string{"-candidate", second + "," + second}, "duplicate group ID"},
+		{"baseline without candidate", []string{"-baseline", first}, "candidate:"},
 		{"missing threshold", []string{"-baseline", first, "-candidate", second}, "threshold percent"},
 		{"invalid threshold", []string{"-baseline", first, "-candidate", second, "-threshold-percent", "NaN"}, "threshold percent"},
 		{"duplicate within side", []string{"-baseline", first + "," + first, "-candidate", second}, "duplicate group ID"},

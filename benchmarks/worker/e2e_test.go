@@ -162,20 +162,20 @@ storage "backend" {
 		})
 	}
 	agents := strings.Join(addresses, ",")
-	workerArgs := func(database, environment string, extra ...string) []string {
+	workerArgs := func(database, stand string, extra ...string) []string {
 		return append([]string{
 			"-database-url", url("results"), "-agents", agents,
 			"-host", "127.0.0.1", "-port", strconv.Itoa(odysseyPort),
 			"-db", database, "-user", "postgres", "-clients", "1", "-duration", "3", "-progress", "1",
-			"-commit-hash", "e2e", "-environment", environment,
+			"-commit-hash", "e2e", "-stand", stand,
 			"-odyssey-config", odysseyPath, "-postgres-config", pgPath,
 			"-artifacts-dir", artifactsDir,
 		}, extra...)
 	}
-	countRuns := func(t *testing.T, environment string) int64 {
+	countRuns := func(t *testing.T, stand string) int64 {
 		t.Helper()
 		var runs int64
-		if err := results.QueryRow(ctx, "SELECT count(*) FROM benchmark_runs WHERE environment_id = $1", environment).Scan(&runs); err != nil {
+		if err := results.QueryRow(ctx, "SELECT count(*) FROM benchmark_runs WHERE stand_id = $1", stand).Scan(&runs); err != nil {
 			t.Fatal(err)
 		}
 		return runs
@@ -230,7 +230,7 @@ storage "backend" {
 			t.Fatalf("worker did not exit after SIGTERM\n%s", output.String())
 		}
 		var statuses []string
-		if err := results.QueryRow(ctx, "SELECT array_agg(DISTINCT status) FROM benchmark_runs WHERE environment_id = 'sigterm'").Scan(&statuses); err != nil {
+		if err := results.QueryRow(ctx, "SELECT array_agg(DISTINCT status) FROM benchmark_runs WHERE stand_id = 'sigterm'").Scan(&statuses); err != nil {
 			t.Fatal(err)
 		}
 		if len(statuses) != 1 || statuses[0] != "failed" || countRuns(t, "sigterm") != genCount {
@@ -273,7 +273,7 @@ storage "backend" {
   AND summary_failed_transactions = 0 AND summary_duration_seconds = 3
   AND summary_duration_source = 'requested' AND summary_tps > 0
   AND summary_tps_definition = 'without initial connection time' AND summary_latency_avg_ms >= 0)
- FROM benchmark_runs WHERE environment_id = $1`,
+ FROM benchmark_runs WHERE stand_id = $1`,
 		"success", odysseyConfig, fmt.Sprintf("%x", sha256.Sum256([]byte(odysseyConfig))),
 		pgConfig, fmt.Sprintf("%x", sha256.Sum256([]byte(pgConfig)))).Scan(
 		&runs, &groups, &agentCount, &statuses, &total, &valid)
@@ -287,7 +287,7 @@ storage "backend" {
 	if err := results.QueryRow(ctx, `SELECT count(s.run_id), COALESCE(sum(s.failed_transactions), 0),
  count(DISTINCT r.pgbench_version), count(r.error_message)
  FROM benchmark_runs r LEFT JOIN benchmark_samples s ON s.run_id = r.id
- WHERE r.environment_id = 'success'`).Scan(&samples, &failed, &versions, &errors); err != nil {
+ WHERE r.stand_id = 'success'`).Scan(&samples, &failed, &versions, &errors); err != nil {
 		t.Fatal(err)
 	}
 	if versions != 1 || total == nil || *total <= 0 || errors != 0 || samples < genCount || failed != 0 {
@@ -309,11 +309,11 @@ storage "backend" {
  SELECT run_group_id, sum(total_transactions) AS total, sum(summary_tps) AS tps,
  sum(summary_latency_avg_ms * total_transactions) / sum(total_transactions)::float8 AS latency,
  bool_and(expected_generators = $1) AS expected_count
- FROM benchmark_runs WHERE environment_id = 'success' GROUP BY run_group_id
+ FROM benchmark_runs WHERE stand_id = 'success' GROUP BY run_group_id
  ) r USING (run_group_id)`, genCount).Scan(&groupValid); err != nil || !groupValid {
 		t.Fatalf("success summary/view valid=%v error=%v", groupValid, err)
 	}
-	rows, err := results.Query(ctx, "SELECT run_group_id::text, id::text FROM benchmark_runs WHERE environment_id = 'success'")
+	rows, err := results.Query(ctx, "SELECT run_group_id::text, id::text FROM benchmark_runs WHERE stand_id = 'success'")
 	if err != nil {
 		t.Fatal(err)
 	}

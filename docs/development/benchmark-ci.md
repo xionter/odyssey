@@ -225,7 +225,7 @@ the workload instance.
   -duration 60 \
   -progress 1 \
   -commit-hash "$ODYSSEY_COMMIT" \
-  -environment vm1-vm2-vm3 \
+  -stand main \
   -odyssey-config "$ODYSSEY_CONFIG" \
   -postgres-config "$CI_DIR/pgdata/postgresql.conf" \
   -artifacts-dir "$CI_DIR/artifacts"
@@ -243,7 +243,7 @@ For a single-VM setup, use `-agents 127.0.0.1:9000`. With two agents and
 | `-db`, `-user` | — | Client-facing database and user in the Odyssey route. Required with `-agents`. |
 | `-clients` | `1` | Number of clients per generator, from 1 to 10000. |
 | `-duration`, `-progress` | `1`, `1` | Run duration and progress interval in seconds. Duration is 1 to 86400 and the interval must be between 1 and the duration. Use an interval that divides the duration. |
-| `-commit-hash`, `-environment` | — | Required commit hash and environment identifier. Reuse the identifier when comparing runs on the same setup. |
+| `-commit-hash`, `-stand` | — | Required commit hash and stand identifier. Reuse the identifier when comparing runs on the same setup. |
 | `-odyssey-config`, `-postgres-config` | — | Required paths to configuration snapshots on the worker host. |
 | `-database-url` | `RESULTS_DATABASE_URL` | Direct connection URI for the results database. If empty, defaults to `postgres://benchmarks:benchmarks@127.0.0.1:5433/benchmarks?sslmode=disable`. |
 | `-artifacts-dir` | `./benchmark-artifacts` | Directory for raw logs, relative to the working directory when given as a relative path. |
@@ -254,7 +254,7 @@ For a single-VM setup, use `-agents 127.0.0.1:9000`. With two agents and
 To import a manual run, capture stdout and stderr together so the file includes
 the final summary and the `progress:` lines. Pass the file and start time with
 `-input` and `-started-at`, omit `-agents`, and supply the actual workload
-parameters, commit hash, environment, and configuration snapshots.
+parameters, commit hash, stand, and configuration snapshots.
 
 ## Inspect benchmark results
 
@@ -302,7 +302,7 @@ branch tip is unavailable, the job benchmarks the pushed tip.
    the job can start each test instance.
 
 For each commit, the job builds and starts Odyssey, waits for a successful
-SQL query, and invokes `sh bench.sh ci` for three runs. It sets
+SQL query, and invokes `sh bench.sh ci` for six runs. It sets
 `ODYSSEY_COMMIT` from the tested revision. The worker stores metrics in
 PostgreSQL and the workflow uploads the tested hashes and group IDs. A failed
 benchmark makes the job fail after it has attempted the other commits.
@@ -318,10 +318,10 @@ across the two series. Run the scripts from the `benchmarks/` directory.
    `benchmark` database and user on port `6432`.
 3. Start the baseline Odyssey version, set its hash in `ODYSSEY_COMMIT` in
    `bench.conf`, and run `sh bench.sh baseline`. Start the candidate version,
-   update the hash, and run `sh bench.sh candidate`. Each series runs three
+   update the hash, and run `sh bench.sh candidate`. Each series runs six
    benchmarks and records their group IDs.
-4. Run `sh compare.sh` to write the comparison to
-   `../results/comparison.json`.
+4. Run `sh compare.sh` to print the comparison and save it to the results
+   database.
 
 `bench.sh` uses `WORKLOAD_DATABASE_URL` to read `pg_settings` when set.
 Set it when the workload and results databases use different PostgreSQL

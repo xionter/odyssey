@@ -92,8 +92,8 @@ CREATE TABLE IF NOT EXISTS benchmark_samples (
 	runID, groupID := uuid.New(), uuid.New()
 	started := time.Now().UTC().Truncate(time.Microsecond)
 	if _, err := pool.Exec(ctx, `INSERT INTO benchmark_runs
-	 (id, scenario, status, total_transactions, run_group_id, commit_hash, config, started_at)
-	 VALUES ($1, 'pgbench', 'succeeded', 123, $2, 'legacy', '{"clients":2}', $3)`, runID, groupID, started); err != nil {
+	 (id, scenario, status, total_transactions, run_group_id, commit_hash, config, started_at, environment_id)
+	 VALUES ($1, 'pgbench', 'succeeded', 123, $2, 'legacy', '{"clients":2}', $3, 'main')`, runID, groupID, started); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `INSERT INTO benchmark_samples
@@ -102,8 +102,16 @@ CREATE TABLE IF NOT EXISTS benchmark_samples (
 	 VALUES ($1, $2, 3, 120, 0, 120000, 120000000, 40, 1)`, runID, started); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := pool.Exec(ctx, `CREATE VIEW benchmark_groups AS
+SELECT run_group_id, min(environment_id) AS environment_id, min(commit_hash) AS commit_hash,
+min(created_at) AS created_at, count(*) AS generators, count(*) AS succeeded,
+true AS valid, sum(total_transactions) AS total_transactions,
+NULL::float8 AS tps, NULL::float8 AS latency_avg_ms, 0::numeric AS failed_transactions
+FROM benchmark_runs GROUP BY run_group_id`); err != nil {
+		t.Fatal(err)
+	}
 	var originalRun, originalSample string
-	if err := pool.QueryRow(ctx, `SELECT to_jsonb(r)::text, to_jsonb(s)::text
+	if err := pool.QueryRow(ctx, `SELECT ((to_jsonb(r) - 'environment_id' - 'environment') || jsonb_build_object('stand_id', r.environment_id, 'stand', r.environment))::text, to_jsonb(s)::text
 	 FROM benchmark_runs r JOIN benchmark_samples s ON s.run_id = r.id
 	 WHERE r.id = $1`, runID).Scan(&originalRun, &originalSample); err != nil {
 		t.Fatal(err)
@@ -114,6 +122,9 @@ CREATE TABLE IF NOT EXISTS benchmark_samples (
 		t.Fatal(err)
 	}
 
+	if err := repository.EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
 	var gotRun, gotSample string
 	var summaryNull, legacyInvalid bool
 	if err := pool.QueryRow(ctx, `SELECT (to_jsonb(r) - $2::text[])::text,

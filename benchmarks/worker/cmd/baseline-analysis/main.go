@@ -23,7 +23,7 @@ func main() {
 func run(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("baseline-analysis", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	baselineList := flags.String("baseline", "", "Required comma-separated baseline group UUIDs")
+	baselineList := flags.String("baseline", "", "Optional comma-separated baseline group UUIDs (defaults to latest compatible commit in history)")
 	candidateList := flags.String("candidate", "", "Required comma-separated candidate group UUIDs")
 	threshold := flags.Float64("threshold-percent", 0, "Required regression threshold, strictly between 0 and 100")
 	databaseURL := flags.String("database-url", os.Getenv("RESULTS_DATABASE_URL"), "Results database URL (defaults to RESULTS_DATABASE_URL)")
@@ -41,9 +41,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if flags.NArg() != 0 {
 		return fail(fmt.Errorf("unexpected positional arguments: %v", flags.Args()))
 	}
-	baselineIDs, err := parseUUIDs(*baselineList)
-	if err != nil {
-		return fail(fmt.Errorf("baseline: %w", err))
+	var baselineIDs []uuid.UUID
+	if *baselineList != "" {
+		var err error
+		baselineIDs, err = parseUUIDs(*baselineList)
+		if err != nil {
+			return fail(fmt.Errorf("baseline: %w", err))
+		}
 	}
 	candidateIDs, err := parseUUIDs(*candidateList)
 	if err != nil {
@@ -75,15 +79,28 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if err := repository.EnsureSchema(ctx); err != nil {
 		return fail(err)
 	}
-	baseline, err := repository.LoadAnalysisGroups(ctx, baselineIDs)
-	if err != nil {
-		return fail(fmt.Errorf("load baseline: %w", err))
-	}
-	candidate, err := repository.LoadAnalysisGroups(ctx, candidateIDs)
+	candidate, err := repository.LoadChronologicalGroups(ctx, candidateIDs)
 	if err != nil {
 		return fail(fmt.Errorf("load candidate: %w", err))
 	}
-	report, err := analysis.Compare(baseline, candidate, *threshold)
+	var report analysis.Report
+	if len(baselineIDs) == 0 {
+		report, err = compareCandidate(ctx, candidate, *threshold, repository.LoadHistory)
+	} else {
+		var baseline []analysis.Group
+		baseline, err = repository.LoadChronologicalGroups(ctx, baselineIDs)
+		if err != nil {
+			return fail(fmt.Errorf("load baseline: %w", err))
+		}
+		report, err = analysis.Compare(baseline, candidate, *threshold)
+		if err == nil && (report.Verdict == "regression" || report.Verdict == "no_regression") {
+			var history []analysis.Group
+			history, err = repository.LoadHistory(ctx, candidate[0])
+			if err == nil {
+				err = analysis.CheckHistory(&report, history)
+			}
+		}
+	}
 	if err != nil {
 		return fail(err)
 	}
@@ -129,6 +146,47 @@ func run(args []string, stdout, stderr io.Writer) int {
 	default:
 		return fail(fmt.Errorf("unknown comparison verdict: %q", report.Verdict))
 	}
+}
+
+func compareCandidate(ctx context.Context, candidate []analysis.Group, threshold float64, loadHistory func(context.Context, analysis.Group) ([]analysis.Group, error)) (analysis.Report, error) {
+	report := analysis.Report{Algorithm: "ed_pelt", Candidate: candidate, ThresholdPercent: threshold}
+	if len(candidate) == 0 {
+		return report, fmt.Errorf("candidate groups are required")
+	}
+	for _, group := range candidate {
+		switch {
+		case !group.Valid:
+			report.Reason = "group is marked invalid"
+		case group.Profile == "" || group.Profile != candidate[0].Profile:
+			report.Reason = "profiles must be nonempty and identical across all groups"
+		case group.Commit == "" || group.Commit != candidate[0].Commit:
+			report.Reason = "commits must be nonempty and homogeneous within each side"
+		case group.TPS <= 0 || math.IsNaN(group.TPS) || math.IsInf(group.TPS, 0):
+			report.Reason = "TPS must be positive and finite"
+		}
+		if report.Reason != "" {
+			report.Verdict = "invalid_experiment"
+			return report, nil
+		}
+	}
+	history, err := loadHistory(ctx, candidate[0])
+	if err != nil {
+		return report, err
+	}
+	if len(history) == 0 {
+		report.Verdict = "insufficient_data"
+		report.Reason = "no compatible history"
+		return report, nil
+	}
+	start := len(history) - 1
+	for start > 0 && history[start-1].Commit == history[len(history)-1].Commit {
+		start--
+	}
+	report, err = analysis.Compare(history[start:], candidate, threshold)
+	if err == nil {
+		err = analysis.CheckHistory(&report, history)
+	}
+	return report, err
 }
 
 func parseUUIDs(value string) ([]uuid.UUID, error) {
