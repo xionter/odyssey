@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/yandex/odyssey/benchmarks/worker/analysis"
 )
 
 func TestParseUUIDs(t *testing.T) {
@@ -40,7 +41,6 @@ func TestRunRejectsInvalidInputBeforeDatabase(t *testing.T) {
 		{"missing threshold", []string{"-baseline", first, "-candidate", second}, "threshold percent"},
 		{"invalid threshold", []string{"-baseline", first, "-candidate", second, "-threshold-percent", "NaN"}, "threshold percent"},
 		{"duplicate within side", []string{"-baseline", first + "," + first, "-candidate", second}, "duplicate group ID"},
-		{"duplicate across sides", []string{"-baseline", first, "-candidate", first}, "duplicate group ID"},
 		{"missing database", []string{"-baseline", first, "-candidate", second, "-threshold-percent", "5"}, "RESULTS_DATABASE_URL is required"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -52,5 +52,15 @@ func TestRunRejectsInvalidInputBeforeDatabase(t *testing.T) {
 				t.Fatalf("stdout = %q, stderr = %q; want %q", stdout.String(), stderr.String(), test.want)
 			}
 		})
+	}
+}
+
+func TestLatestCommit(t *testing.T) {
+	history := []analysis.Group{{Commit: "new"}, {Commit: "old"}, {Commit: "new"}, {Commit: "new"}}
+	if got := latestCommit(history); len(got) != 2 {
+		t.Fatalf("got %d groups, want the last 2", len(got))
+	}
+	if got := latestCommit(nil); len(got) != 0 {
+		t.Fatalf("got %d groups for empty history", len(got))
 	}
 }

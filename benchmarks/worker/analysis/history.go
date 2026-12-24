@@ -1,8 +1,6 @@
 package analysis
 
-import (
-	"math"
-)
+import "math"
 
 type HistoryResult struct {
 	History       []Group `json:"history"`
@@ -15,64 +13,43 @@ type HistoryResult struct {
 	ChangePercent float64 `json:"change_percent"`
 }
 
-// CheckHistory determines the verdict using ED-PELT. History must be
-// valid, compatible, chronological and strictly before Candidate. Indexes refer to history+candidate.
-// A drop in a segment starting within Candidate also makes the report regression.
-func CheckHistory(report *Report, history []Group) error {
-	if report.Verdict != "regression" && report.Verdict != "no_regression" {
-		return nil
-	}
-	result := &HistoryResult{History: history, Changes: []int{}, MinSegment: 3, Verdict: "insufficient_data"}
-	report.EDPELT = result
-	report.Algorithm = "ed_pelt"
-	report.Verdict = "insufficient_data"
-	report.Reason = "at least three history observations are required"
-	if len(history) < result.MinSegment {
-		return nil
-	}
+func checkHistory(report *Report, history []Group) error {
 	all := append(append([]Group{}, history...), report.Candidate...)
 	values := make([]float64, len(all))
 	for i, group := range all {
 		values[i] = group.TPS
 	}
-	result.Penalty = 3 * math.Log(float64(len(values)))
-	changes, err := EDPELT(values, result.MinSegment, result.Penalty)
+	penalty := 3 * math.Log(float64(len(values)))
+	changes, err := EDPELT(values, minGroups, penalty)
 	if err != nil {
 		return err
 	}
-	result.Changes = changes
-	result.Verdict = "no_change_detected"
+
+	result := &HistoryResult{History: history, Changes: changes, MinSegment: minGroups, Penalty: penalty, Verdict: "no_change_detected"}
+	report.EDPELT = result
 	report.Verdict = "no_regression"
 	report.Reason = "ED-PELT detected no change"
-	for i, boundary := range changes {
-		if boundary < len(history) {
-			continue
-		}
-		start, end := 0, len(values)
-		if i > 0 {
-			start = changes[i-1]
-		}
+
+	start := 0
+	for i, change := range changes {
+		end := len(all)
 		if i+1 < len(changes) {
 			end = changes[i+1]
 		}
-		mean := func(values []float64) float64 {
-			total := 0.0
-			for i, value := range values {
-				total += (value - total) / float64(i+1)
+		if change >= len(history) {
+			result.BeforeTPS = meanTPS(all[start:change])
+			result.AfterTPS = meanTPS(all[change:end])
+			result.ChangePercent = changePercent(result.BeforeTPS, result.AfterTPS)
+			if result.ChangePercent < -report.ThresholdPercent {
+				result.Verdict = "regression"
+				report.Verdict = "regression"
+				report.Reason = "ED-PELT detected a TPS drop exceeding the configured threshold in the candidate"
+				return nil
 			}
-			return total
+			result.Verdict = "change_detected"
+			report.Reason = "ED-PELT detected a change without a TPS drop exceeding the threshold"
 		}
-		result.BeforeTPS = mean(values[start:boundary])
-		result.AfterTPS = mean(values[boundary:end])
-		result.ChangePercent = 100 * (result.AfterTPS - result.BeforeTPS) / result.BeforeTPS
-		result.Verdict = "change_detected"
-		report.Reason = "ED-PELT detected a change without a TPS drop exceeding the threshold"
-		if result.ChangePercent < -report.ThresholdPercent {
-			result.Verdict = "regression"
-			report.Verdict = "regression"
-			report.Reason = "ED-PELT detected a TPS drop exceeding the configured threshold in the candidate"
-			break
-		}
+		start = change
 	}
 	return nil
 }

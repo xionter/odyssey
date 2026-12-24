@@ -10,7 +10,6 @@ import (
 	"github.com/yandex/odyssey/benchmarks/worker/analysis"
 )
 
-// LoadChronologicalGroups loads unique groups ordered by creation time and ID.
 func (r *PostgresRepository) LoadChronologicalGroups(ctx context.Context, ids []uuid.UUID) ([]analysis.Group, error) {
 	rows, err := r.pool.Query(ctx, `SELECT run_group_id FROM benchmark_groups
 		WHERE run_group_id = ANY($1) ORDER BY created_at, run_group_id`, ids)
@@ -27,8 +26,6 @@ func (r *PostgresRepository) LoadChronologicalGroups(ctx context.Context, ids []
 	return r.LoadAnalysisGroups(ctx, orderedIDs)
 }
 
-// LoadHistory returns the newest compatible groups in chronological order.
-// Groups created at the earliest candidate's timestamp are excluded.
 func (r *PostgresRepository) LoadHistory(ctx context.Context, candidate analysis.Group) ([]analysis.Group, error) {
 	rows, err := r.pool.Query(ctx, `SELECT g.run_group_id FROM benchmark_groups g
 		JOIN benchmark_groups candidate ON candidate.run_group_id = $1
@@ -37,7 +34,6 @@ func (r *PostgresRepository) LoadHistory(ctx context.Context, candidate analysis
 	if err != nil {
 		return nil, fmt.Errorf("query history groups: %w", err)
 	}
-	// Release the connection before loading groups, including with a one-connection pool.
 	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
 	if err != nil {
 		return nil, fmt.Errorf("read history group IDs: %w", err)

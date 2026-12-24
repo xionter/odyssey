@@ -245,7 +245,7 @@ For a single-VM setup, use `-agents 127.0.0.1:9000`. With two agents and
 | `-duration`, `-progress` | `1`, `1` | Run duration and progress interval in seconds. Duration is 1 to 86400 and the interval must be between 1 and the duration. Use an interval that divides the duration. |
 | `-commit-hash`, `-stand` | — | Required commit hash and stand identifier. Reuse the identifier when comparing runs on the same setup. |
 | `-odyssey-config`, `-postgres-config` | — | Required paths to configuration snapshots on the worker host. |
-| `-database-url` | `RESULTS_DATABASE_URL` | Direct connection URI for the results database. If empty, defaults to `postgres://benchmarks:benchmarks@127.0.0.1:5433/benchmarks?sslmode=disable`. |
+| `-database-url` | `RESULTS_DATABASE_URL` | Required direct connection URI for the results database. |
 | `-artifacts-dir` | `./benchmark-artifacts` | Directory for raw logs, relative to the working directory when given as a relative path. |
 | `-scenario` | `pgbench` | Benchmark scenario. Only `pgbench` is supported. |
 | `-poll` | `200ms` | Interval between gRPC status checks. |

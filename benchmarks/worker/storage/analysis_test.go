@@ -62,7 +62,7 @@ func TestAnalysisComparisonSnapshot(t *testing.T) {
 			t.Fatalf("unexpected group: %+v", group)
 		}
 	}
-	report, err := analysis.Compare(baseline, candidate, 5)
+	report, err := analysis.Compare(baseline, candidate, baseline, 5)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +104,7 @@ func TestAnalysisRejectsDifferentProfiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	report, err := analysis.Compare(groups[:1], groups[1:], 5)
+	report, err := analysis.Compare(groups[:1], groups[1:], groups[:1], 5)
 	if err != nil || report.Verdict != "invalid_experiment" {
 		t.Fatalf("incompatible groups: report=%+v err=%v", report, err)
 	}

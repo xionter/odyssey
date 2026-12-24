@@ -7,6 +7,8 @@ import (
 	"github.com/google/uuid"
 )
 
+const minGroups = 3
+
 type Group struct {
 	ID              uuid.UUID `json:"id"`
 	Commit          string    `json:"commit"`
@@ -99,24 +101,50 @@ type Report struct {
 	ChangePercent    float64        `json:"change_percent"`
 }
 
-func Compare(baseline, candidate []Group, thresholdPercent float64) (Report, error) {
+func Compare(baseline, candidate, history []Group, thresholdPercent float64) (Report, error) {
 	report := Report{Algorithm: "ed_pelt", Baseline: baseline, Candidate: candidate, ThresholdPercent: thresholdPercent}
-	if thresholdPercent <= 0 || thresholdPercent >= 100 || math.IsNaN(thresholdPercent) || math.IsInf(thresholdPercent, 0) {
-		return report, fmt.Errorf("threshold percent must be between 0 and 100")
-	}
-	if len(baseline) < 3 || len(candidate) < 3 {
-		report.Verdict, report.Reason = "insufficient_data", "at least three groups per side are required"
+	if err := checkGroups(baseline, candidate); err != nil {
+		report.Verdict = "invalid_experiment"
+		report.Reason = err.Error()
 		return report, nil
 	}
-	if err := validateGroups(append(append([]Group{}, baseline...), candidate...)); err != nil {
-		report.Verdict, report.Reason = "invalid_experiment", err.Error()
+	if len(history) == 0 {
+		report.Verdict = "insufficient_data"
+		report.Reason = "no compatible history"
+		return report, nil
+	}
+	if len(baseline) < minGroups || len(candidate) < minGroups || len(history) < minGroups {
+		report.Verdict = "insufficient_data"
+		report.Reason = "at least three baseline, candidate and history groups are required"
 		return report, nil
 	}
 	report.BaselineTPS = meanTPS(baseline)
 	report.CandidateTPS = meanTPS(candidate)
-	report.ChangePercent = 100 * (report.CandidateTPS - report.BaselineTPS) / report.BaselineTPS
-	report.Verdict, report.Reason = "no_regression", "ED-PELT detected no change"
-	return report, CheckHistory(&report, baseline)
+	report.ChangePercent = changePercent(report.BaselineTPS, report.CandidateTPS)
+	err := checkHistory(&report, history)
+	return report, err
+}
+
+func checkGroups(baseline, candidate []Group) error {
+	seen := map[uuid.UUID]bool{}
+	for _, side := range [][]Group{baseline, candidate} {
+		for _, group := range side {
+			if seen[group.ID] {
+				return fmt.Errorf("duplicate group %s", group.ID)
+			}
+			seen[group.ID] = true
+			if !group.Valid || group.Commit == "" || !(group.TPS > 0) || math.IsInf(group.TPS, 0) {
+				return fmt.Errorf("group %s is invalid", group.ID)
+			}
+			if group.Profile != candidate[0].Profile {
+				return fmt.Errorf("group %s has a different profile", group.ID)
+			}
+			if group.Commit != side[0].Commit {
+				return fmt.Errorf("group %s has a different commit", group.ID)
+			}
+		}
+	}
+	return nil
 }
 
 func meanTPS(groups []Group) float64 {
@@ -135,17 +163,6 @@ func meanLatency(groups []Group) float64 {
 	return total / float64(len(groups))
 }
 
-func validateGroups(groups []Group) error {
-	profile := groups[0].Profile
-	seen := make(map[uuid.UUID]bool, len(groups))
-	for _, group := range groups {
-		if seen[group.ID] {
-			return fmt.Errorf("duplicate group ID: %s", group.ID)
-		}
-		seen[group.ID] = true
-		if !group.Valid || group.Profile == "" || group.Profile != profile || group.Commit == "" || group.TPS <= 0 || math.IsNaN(group.TPS) || math.IsInf(group.TPS, 0) {
-			return fmt.Errorf("invalid or incompatible group %s", group.ID)
-		}
-	}
-	return nil
+func changePercent(before, after float64) float64 {
+	return 100 * (after - before) / before
 }
