@@ -19,7 +19,6 @@ case "${1:-}" in
     ;;
 esac
 
-# ENVIRONMENT is the old name of STAND, still used by existing CI configs.
 STAND="${STAND:-${ENVIRONMENT:-}}"
 : "${STAND:?Set STAND}"
 : "${ODYSSEY_COMMIT:?Set ODYSSEY_COMMIT}"

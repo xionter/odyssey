@@ -23,156 +23,199 @@ import (
 	"github.com/yandex/odyssey/benchmarks/worker/storage"
 )
 
-const defaultDatabaseURL = "postgres://benchmarks:benchmarks@127.0.0.1:5433/benchmarks?sslmode=disable"
+type options struct {
+	artifactsDir   string
+	inputPath      string
+	startedAt      string
+	databaseURL    string
+	scenario       string
+	endpoint       string
+	stand          string
+	commit         string
+	odysseyConfig  string
+	postgresConfig string
+	agents         string
+	host           string
+	port           uint
+	db             string
+	user           string
+	clients        uint
+	duration       uint
+	progress       uint
+	poll           time.Duration
+}
 
 func main() {
-	artifactsDir := flag.String("artifacts-dir", "./benchmark-artifacts", "raw benchmark output directory")
-	inputPath := flag.String("input", "", "pgbench output file for local file mode")
-	databaseURL := flag.String("database-url", os.Getenv("RESULTS_DATABASE_URL"), "results database URL")
-	scenario := flag.String("scenario", "pgbench", "benchmark scenario name")
-	endpoint := flag.String("endpoint", "odyssey", "benchmark endpoint: odyssey or direct-pg")
-	stand := flag.String("stand", "", "benchmark stand identifier")
-	odysseyConfig := flag.String("odyssey-config", "", "effective Odyssey configuration snapshot")
-	postgresConfig := flag.String("postgres-config", "", "effective PostgreSQL configuration snapshot")
-	startTime := flag.String("started-at", "", "measurement start in RFC3339Nano for file import")
-	commitHash := flag.String("commit-hash", "", "tested commit hash")
-	agentList := flag.String("agents", "", "comma-separated load generator gRPC addresses")
-	host := flag.String("host", "127.0.0.1", "Odyssey host")
-	port := flag.Uint("port", 6432, "Odyssey port")
-	db := flag.String("db", "", "target database")
-	user := flag.String("user", "", "target PostgreSQL user")
-	clients := flag.Uint("clients", 1, "pgbench clients per load generator")
-	duration := flag.Uint("duration", 1, "pgbench duration in seconds")
-	progress := flag.Uint("progress", 1, "pgbench progress interval in seconds")
-	poll := flag.Duration("poll", 200*time.Millisecond, "agent status polling interval")
+	var o options
+	flag.StringVar(&o.artifactsDir, "artifacts-dir", "./benchmark-artifacts", "raw benchmark output directory")
+	flag.StringVar(&o.inputPath, "input", "", "pgbench output file for local file mode")
+	flag.StringVar(&o.startedAt, "started-at", "", "measurement start in RFC3339Nano for file import")
+	flag.StringVar(&o.databaseURL, "database-url", os.Getenv("RESULTS_DATABASE_URL"), "results database URL")
+	flag.StringVar(&o.scenario, "scenario", "pgbench", "benchmark scenario name")
+	flag.StringVar(&o.endpoint, "endpoint", "odyssey", "benchmark endpoint: odyssey or direct-pg")
+	flag.StringVar(&o.stand, "stand", "", "benchmark stand identifier")
+	flag.StringVar(&o.commit, "commit-hash", "", "tested commit hash")
+	flag.StringVar(&o.odysseyConfig, "odyssey-config", "", "effective Odyssey configuration snapshot")
+	flag.StringVar(&o.postgresConfig, "postgres-config", "", "effective PostgreSQL configuration snapshot")
+	flag.StringVar(&o.agents, "agents", "", "comma-separated load generator gRPC addresses")
+	flag.StringVar(&o.host, "host", "127.0.0.1", "Odyssey host")
+	flag.UintVar(&o.port, "port", 6432, "Odyssey port")
+	flag.StringVar(&o.db, "db", "", "target database")
+	flag.StringVar(&o.user, "user", "", "target PostgreSQL user")
+	flag.UintVar(&o.clients, "clients", 1, "pgbench clients per load generator")
+	flag.UintVar(&o.duration, "duration", 1, "pgbench duration in seconds")
+	flag.UintVar(&o.progress, "progress", 1, "pgbench progress interval in seconds")
+	flag.DurationVar(&o.poll, "poll", 200*time.Millisecond, "agent status polling interval")
 	flag.Parse()
 
-	if *databaseURL == "" {
-		*databaseURL = defaultDatabaseURL
-	}
-	if *agentList == "" && *inputPath == "" {
-		fatal(fmt.Errorf("either -agents or -input is required"))
-	}
-	if *agentList != "" && (*db == "" || *user == "") {
-		fatal(fmt.Errorf("-db and -user are required in gRPC mode"))
-	}
-	agents, err := parseAgents(*agentList)
-	if err != nil {
-		fatal(err)
-	}
-	run, err := readRun(*commitHash, *stand, *odysseyConfig, *postgresConfig)
-	if err != nil {
-		fatal(err)
-	}
-	if *scenario != "pgbench" {
-		fatal(fmt.Errorf("only pgbench is supported"))
-	}
-	if *endpoint != "odyssey" && *endpoint != "direct-pg" {
-		fatal(fmt.Errorf("endpoint must be odyssey or direct-pg"))
-	}
-	if *duration == 0 || *duration > 86400 {
-		fatal(fmt.Errorf("duration must be between 1 and 86400"))
-	}
-	var fileStart time.Time
-	if *agentList == "" {
-		fileStart, err = time.Parse(time.RFC3339Nano, *startTime)
-		if err != nil {
-			fatal(fmt.Errorf("file import requires -started-at in RFC3339Nano: %w", err))
-		}
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	repository, err := storage.New(ctx, *databaseURL)
+	if err := run(ctx, o); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context, o options) error {
+	if err := checkOptions(o); err != nil {
+		return err
+	}
+	benchmark, err := readRun(o.commit, o.stand, o.odysseyConfig, o.postgresConfig)
 	if err != nil {
-		fatal(err)
+		return err
+	}
+	benchmark.RunGroupID = uuid.New()
+	benchmark.Scenario = o.scenario
+	benchmark.Endpoint = o.endpoint
+	benchmark.Status = "running"
+	benchmark.PgbenchArgs = map[string]any{
+		"clients": o.clients, "duration": o.duration, "progress": o.progress,
+		"host": o.host, "port": o.port, "db": o.db, "user": o.user,
+		"warmup_seconds": 0, "protocol": "simple", "workload": "tpcb-like",
+	}
+
+	repository, err := storage.New(ctx, o.databaseURL)
+	if err != nil {
+		return err
 	}
 	defer repository.Close()
 	if err := repository.EnsureSchema(ctx); err != nil {
-		fatal(err)
+		return err
 	}
-
-	run.RunGroupID = uuid.New()
-	run.Scenario = *scenario
-	run.Endpoint = *endpoint
-	run.Status = "running"
-	run.PgbenchArgs = map[string]any{
-		"clients": *clients, "duration": *duration, "progress": *progress,
-		"host": *host, "port": *port, "db": *db, "user": *user,
-		"warmup_seconds": 0, "protocol": "simple", "workload": "tpcb-like",
+	if o.agents == "" {
+		return importFile(ctx, o, repository, benchmark)
 	}
-	expected := time.Duration(*duration) * time.Second
+	return measure(ctx, o, repository, benchmark)
+}
 
-	if *agentList == "" {
-		data, err := os.ReadFile(*inputPath)
-		if err != nil {
-			fatal(err)
-		}
-		runIDs, err := repository.CreateRuns(ctx, run, []string{"file"})
-		if err != nil {
-			fatal(err)
-		}
-		groupDir, err := createArtifactGroup(*artifactsDir, run.RunGroupID, runIDs)
-		if err != nil {
-			failRun(repository, runIDs[0], err)
-			fatal(err)
-		}
-		parsed, err := parseFileResult(groupDir, runIDs[0], data, fileStart)
-		if !saveResult(ctx, repository, runIDs[0], "file", parsed, err, expected) {
-			os.Exit(1)
-		}
-		return
+func checkOptions(o options) error {
+	if o.databaseURL == "" {
+		return fmt.Errorf("-database-url or RESULTS_DATABASE_URL is required")
 	}
+	if o.agents == "" && o.inputPath == "" {
+		return fmt.Errorf("either -agents or -input is required")
+	}
+	if o.agents != "" && (o.db == "" || o.user == "") {
+		return fmt.Errorf("-db and -user are required with -agents")
+	}
+	if o.scenario != "pgbench" {
+		return fmt.Errorf("only pgbench is supported")
+	}
+	if o.endpoint != "odyssey" && o.endpoint != "direct-pg" {
+		return fmt.Errorf("endpoint must be odyssey or direct-pg")
+	}
+	if o.duration == 0 || o.duration > 86400 {
+		return fmt.Errorf("duration must be between 1 and 86400")
+	}
+	return nil
+}
 
+func importFile(ctx context.Context, o options, repository *storage.PostgresRepository, benchmark models.BenchmarkRun) error {
+	startedAt, err := time.Parse(time.RFC3339Nano, o.startedAt)
+	if err != nil {
+		return fmt.Errorf("file import requires -started-at in RFC3339Nano: %w", err)
+	}
+	data, err := os.ReadFile(o.inputPath)
+	if err != nil {
+		return err
+	}
+	runIDs, groupDir, err := createGroup(ctx, o, repository, benchmark, []string{"file"})
+	if err != nil {
+		return err
+	}
+	var parsed parser.PgbenchOutput
+	err = writeRaw(groupDir, runIDs[0], string(data), "")
+	if err == nil {
+		parsed, err = parser.ParsePgbenchOutput(strings.NewReader(string(data)), startedAt)
+	}
+	return saveResult(repository, runIDs[0], "file", parsed, err, o.duration)
+}
+
+func measure(ctx context.Context, o options, repository *storage.PostgresRepository, benchmark models.BenchmarkRun) error {
+	agents, err := parseAgents(o.agents)
+	if err != nil {
+		return err
+	}
 	generators := make([]client.Generator, len(agents))
 	for i, address := range agents {
 		connection, err := grpc.NewClient(address, grpc.WithTransportCredentials(insecure.NewCredentials()))
 		if err != nil {
-			fatal(fmt.Errorf("connect to load generator %q: %w", address, err))
+			return fmt.Errorf("connect to load generator %q: %w", address, err)
 		}
 		defer connection.Close()
 		generators[i] = client.Generator{Address: address, Client: workerapi.NewLoadGeneratorClient(connection)}
 		if err := client.CheckReachable(ctx, generators[i]); err != nil {
-			fatal(err)
+			return err
 		}
 	}
-	if err := checkTarget(ctx, *host, *port, *db, *user); err != nil {
-		fatal(err)
+	if err := checkTarget(ctx, o.host, o.port, o.db, o.user); err != nil {
+		return err
 	}
-	runIDs, err := repository.CreateRuns(ctx, run, agents)
+
+	runIDs, groupDir, err := createGroup(ctx, o, repository, benchmark, agents)
 	if err != nil {
-		fatal(err)
-	}
-	groupDir, err := createArtifactGroup(*artifactsDir, run.RunGroupID, runIDs)
-	if err != nil {
-		for _, id := range runIDs {
-			failRun(repository, id, err)
-		}
-		fatal(err)
+		return err
 	}
 	for i := range generators {
 		generators[i].RunID = runIDs[i].String()
 	}
 	results, runErr := client.RunMany(ctx, generators, client.RunRequest{
-		Scenario: *scenario, Host: *host, Port: uint32(*port), DB: *db, User: *user,
-		Clients: uint32(*clients), Duration: uint32(*duration), Progress: uint32(*progress), PollInterval: *poll,
+		Scenario: o.scenario, Host: o.host, Port: uint32(o.port), DB: o.db, User: o.user,
+		Clients: uint32(o.clients), Duration: uint32(o.duration), Progress: uint32(o.progress), PollInterval: o.poll,
 	})
-	if runErr != nil {
-		fmt.Fprintln(os.Stderr, runErr)
+
+	failure := runErr
+	for i, id := range runIDs {
+		var parsed parser.PgbenchOutput
+		var err error
+		if i < len(results) {
+			err = writeRaw(groupDir, id, results[i].Result.Stdout, results[i].Result.Stderr)
+			if err == nil {
+				parsed, err = parseResult(results[i])
+			}
+		}
+		err = saveResult(repository, id, agents[i], parsed, errors.Join(err, runErr), o.duration)
+		failure = errors.Join(failure, err)
 	}
-	saveCtx, cancelSave := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancelSave()
-	ok := processResults(generators, results, runErr, groupDir, func(id uuid.UUID, agent string, parsed parser.PgbenchOutput, err error) bool {
-		return saveResult(saveCtx, repository, id, agent, parsed, err, expected)
-	})
-	if !ok {
-		os.Exit(1)
+	return failure
+}
+
+func createGroup(ctx context.Context, o options, repository *storage.PostgresRepository, benchmark models.BenchmarkRun, agents []string) ([]uuid.UUID, string, error) {
+	runIDs, err := repository.CreateRuns(ctx, benchmark, agents)
+	if err != nil {
+		return nil, "", err
 	}
+	groupDir, err := createArtifactGroup(o.artifactsDir, benchmark.RunGroupID, runIDs)
+	if err != nil {
+		for _, id := range runIDs {
+			err = errors.Join(err, repository.FailRun(ctx, id, time.Now().UTC(), err.Error()))
+		}
+		return nil, "", err
+	}
+	return runIDs, groupDir, nil
 }
 
 func parseAgents(list string) ([]string, error) {
-	if list == "" {
-		return nil, nil
-	}
 	seen := map[string]bool{}
 	var agents []string
 	for _, address := range strings.Split(list, ",") {
@@ -189,99 +232,45 @@ func parseAgents(list string) ([]string, error) {
 	return agents, nil
 }
 
-func parseFileResult(groupDir string, runID uuid.UUID, data []byte, startedAt time.Time) (parser.PgbenchOutput, error) {
-	if err := writeRaw(groupDir, runID, string(data), ""); err != nil {
-		return parser.PgbenchOutput{}, err
-	}
-	return parser.ParsePgbenchOutput(strings.NewReader(string(data)), startedAt)
-}
-
-func processResults(generators []client.Generator, results []client.GeneratorResult, runErr error, groupDir string, save func(uuid.UUID, string, parser.PgbenchOutput, error) bool) bool {
-	if len(results) != len(generators) {
-		runErr = errors.Join(runErr, fmt.Errorf("got %d results for %d generators", len(results), len(generators)))
-	}
-	ok := runErr == nil
-	for i, generator := range generators {
-		id := uuid.MustParse(generator.RunID)
-		var parsed parser.PgbenchOutput
-		var err error
-		if i < len(results) {
-			result := results[i]
-			err = writeRaw(groupDir, id, result.Result.Stdout, result.Result.Stderr)
-			if err == nil {
-				parsed, err = parseResult(result)
-			}
-		}
-		err = errors.Join(err, runErr)
-		if !save(id, generator.Address, parsed, err) || err != nil {
-			ok = false
-		}
-	}
-	return ok
-}
-
 func parseResult(result client.GeneratorResult) (parser.PgbenchOutput, error) {
 	if result.Err != nil {
 		return parser.PgbenchOutput{}, result.Err
 	}
-	if result.Result.State != "finished" {
-		return parser.PgbenchOutput{}, fmt.Errorf("load generator finished with state %q: %s", result.Result.State, result.Result.Error)
+	pgbench := result.Result
+	if pgbench.State != "finished" || pgbench.ExitCode != 0 || pgbench.Error != "" {
+		return parser.PgbenchOutput{}, fmt.Errorf("pgbench failed: state %q, exit code %d: %s", pgbench.State, pgbench.ExitCode, pgbench.Error)
 	}
-	if result.Result.ExitCode != 0 {
-		return parser.PgbenchOutput{}, fmt.Errorf("pgbench exited with code %d: %s", result.Result.ExitCode, result.Result.Error)
-	}
-	if result.Result.Error != "" {
-		return parser.PgbenchOutput{}, fmt.Errorf("pgbench failed: %s", result.Result.Error)
-	}
-	if result.Result.StartedUnixNano <= 0 {
-		return parser.PgbenchOutput{}, fmt.Errorf("load generator returned no measurement start")
-	}
-	startedAt := time.Unix(0, result.Result.StartedUnixNano).UTC()
-	output := result.Result.Stderr + "\n" + result.Result.Stdout
-	return parser.ParsePgbenchOutput(strings.NewReader(output), startedAt)
+	startedAt := time.Unix(0, pgbench.StartedUnixNano).UTC()
+	return parser.ParsePgbenchOutput(strings.NewReader(pgbench.Stderr+"\n"+pgbench.Stdout), startedAt)
 }
 
-func saveResult(ctx context.Context, repository *storage.PostgresRepository, runID uuid.UUID, agent string, parsed parser.PgbenchOutput, err error, expected time.Duration) bool {
-	return persistResult(ctx, repository.SaveResult, runID, agent, parsed, err, expected)
+func saveResult(repository *storage.PostgresRepository, runID uuid.UUID, agent string, parsed parser.PgbenchOutput, runErr error, duration uint) error {
+	if runErr == nil {
+		runErr = parser.ValidateOutput(parsed, time.Duration(duration)*time.Second)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := repository.SaveResult(ctx, runID, buildResult(parsed, runErr)); err != nil {
+		return errors.Join(runErr, err)
+	}
+	if runErr != nil {
+		return fmt.Errorf("run %s on %s failed: %w", runID, agent, runErr)
+	}
+	fmt.Printf("saved benchmark run %s on %s: %d samples\n", runID, agent, len(parsed.Samples))
+	return nil
 }
 
-func persistResult(ctx context.Context, save func(context.Context, uuid.UUID, models.BenchmarkRunResult) error, runID uuid.UUID, agent string, parsed parser.PgbenchOutput, cause error, expected time.Duration) bool {
-	if cause == nil {
-		cause = parser.ValidateOutput(parsed, expected)
-	}
+func buildResult(parsed parser.PgbenchOutput, runErr error) models.BenchmarkRunResult {
 	result := models.BenchmarkRunResult{
 		Version: parsed.Version, FinishedAt: time.Now().UTC(), TotalTransactions: parsed.TotalTransactions,
 		Summary: parsed.Summary, Samples: parsed.Samples,
 	}
 	if len(parsed.Samples) > 0 {
-		startedAt := parsed.Samples[0].IntervalStart
-		result.StartedAt = &startedAt
+		result.StartedAt = &parsed.Samples[0].IntervalStart
 	}
-	if cause != nil {
-		message := cause.Error()
+	if runErr != nil {
+		message := runErr.Error()
 		result.ErrorMessage = &message
-		fmt.Fprintf(os.Stderr, "run %s on %s failed: %v\n", runID, agent, cause)
 	}
-	if err := save(ctx, runID, result); err != nil {
-		fmt.Fprintf(os.Stderr, "save run %s on %s failed: %v\n", runID, agent, err)
-		return false
-	}
-	if cause != nil {
-		return false
-	}
-	fmt.Printf("saved benchmark run %s on %s: %d samples\n", runID, agent, len(parsed.Samples))
-	return true
-}
-
-func failRun(repository *storage.PostgresRepository, runID uuid.UUID, cause error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if err := repository.FailRun(ctx, runID, time.Now().UTC(), cause.Error()); err != nil {
-		fmt.Fprintf(os.Stderr, "also failed to mark run %s as failed: %v\n", runID, err)
-	}
-}
-
-func fatal(err error) {
-	fmt.Fprintln(os.Stderr, err)
-	os.Exit(1)
+	return result
 }

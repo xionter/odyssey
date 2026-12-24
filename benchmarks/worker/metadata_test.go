@@ -40,10 +40,7 @@ func TestParseAgents(t *testing.T) {
 	if err != nil || len(agents) != 2 || agents[0] != "a:1" || agents[1] != "b:2" {
 		t.Fatalf("agents=%v err=%v", agents, err)
 	}
-	if agents, err := parseAgents(""); err != nil || agents != nil {
-		t.Fatalf("empty list: agents=%v err=%v", agents, err)
-	}
-	for _, list := range []string{"a:1,a:1", "a", "a:1,", ","} {
+	for _, list := range []string{"", "a:1,a:1", "a", "a:1,", ","} {
 		if _, err := parseAgents(list); err == nil {
 			t.Fatalf("accepted %q", list)
 		}
