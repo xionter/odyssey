@@ -974,6 +974,189 @@
           }
         }
       ]
+    },
+    {
+      "id": 4,
+      "title": "Накладные расходы Odyssey",
+      "type": "table",
+      "datasource": {
+        "type": "postgres",
+        "uid": "benchmark-results"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 22,
+        "w": 24,
+        "h": 10
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "rawSql": "WITH v(version, commit_hash) AS (VALUES\n  ('1.5.0', 'ba430956812e3d7051617e7c5fc477bf5ac53583'),\n  ('1.5.1', 'a2d276a033af57b30e64219ea4edda5f4b135a63'),\n  ('1.5.2', '2cca6bf26c1ba6d1bdce917f96a37bcb26408ffe'),\n  ('1.5.3', '7a8521b1b3046d5af66b028fc10c58e5ab7e1dd4'),\n  ('1.5.4', '7aafea9c6d17ef6983bcdd5e11227a6e75834c16'),\n  ('1.5.5', 'b01713077c33df2625e8dc80a97b87fe6f8e60ec')\n)\nSELECT c.created_at AS \"Время\",\n coalesce((SELECT version FROM v WHERE commit_hash = c.report->'candidate'->0->>'commit'), left(c.report->'candidate'->0->>'commit', 12)) AS \"Коммит\",\n (c.report->>'baseline_tps')::double precision AS \"Direct-pg TPS\",\n (c.report->>'candidate_tps')::double precision AS \"Odyssey TPS\",\n (c.report->>'tps_loss_percent')::double precision AS \"Потеря TPS, %\",\n (c.report->>'baseline_latency_ms')::double precision AS \"Direct-pg задержка, мс\",\n (c.report->>'candidate_latency_ms')::double precision AS \"Odyssey задержка, мс\",\n (c.report->>'latency_ratio')::double precision AS \"Рост задержки, раз\",\n c.id AS \"ID сравнения\"\nFROM benchmark_comparisons c\nWHERE c.report->>'algorithm' = 'direct_pg_overhead'\n AND $__timeFilter(c.created_at)\n AND EXISTS (\n   SELECT 1 FROM jsonb_array_elements((c.report->'baseline') || (c.report->'candidate')) item\n   JOIN benchmark_groups g ON g.run_group_id::text = item->>'id'\n   WHERE g.stand_id IN (${stand:sqlstring})\n )\nORDER BY c.created_at DESC",
+          "format": "table",
+          "rawQuery": true
+        }
+      ],
+      "options": {
+        "showHeader": true
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Время"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 165
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Коммит"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 115
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Direct-pg TPS"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 1
+              },
+              {
+                "id": "custom.width",
+                "value": 120
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Odyssey TPS"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 1
+              },
+              {
+                "id": "custom.width",
+                "value": 120
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Потеря TPS, %"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 2
+              },
+              {
+                "id": "custom.width",
+                "value": 120
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Direct-pg задержка, мс"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 2
+              },
+              {
+                "id": "custom.width",
+                "value": 150
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Odyssey задержка, мс"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 2
+              },
+              {
+                "id": "custom.width",
+                "value": 150
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Рост задержки, раз"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 3
+              },
+              {
+                "id": "custom.width",
+                "value": 130
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "ID сравнения"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 280
+              }
+            ]
+          }
+        ]
+      },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "indexByName": {
+              "Время": 0,
+              "Коммит": 1,
+              "Direct-pg TPS": 2,
+              "Odyssey TPS": 3,
+              "Потеря TPS, %": 4,
+              "Direct-pg задержка, мс": 5,
+              "Odyssey задержка, мс": 6,
+              "Рост задержки, раз": 7,
+              "ID сравнения": 8
+            },
+            "excludeByName": {},
+            "renameByName": {}
+          }
+        }
+      ]
     }
   ],
   "annotations": {
