@@ -63,9 +63,6 @@ func New(runner Runner) *Generator {
 }
 
 func (generator *Generator) Prepare(_ context.Context, request *workerapi.PrepareRequest) (*workerapi.PrepareResponse, error) {
-	if request == nil {
-		return nil, fmt.Errorf("prepare request is required")
-	}
 	if err := validateRequest(request); err != nil {
 		return nil, err
 	}
@@ -98,9 +95,6 @@ func (generator *Generator) Prepare(_ context.Context, request *workerapi.Prepar
 }
 
 func (generator *Generator) Start(_ context.Context, request *workerapi.StartRequest) (*workerapi.StartResponse, error) {
-	if request == nil {
-		return nil, fmt.Errorf("start request is required")
-	}
 	if err := validateRunID(request.RunId); err != nil {
 		return nil, err
 	}
@@ -148,9 +142,6 @@ func (generator *Generator) execute(ctx context.Context, workload Workload, done
 }
 
 func (generator *Generator) Stop(ctx context.Context, request *workerapi.StopRequest) (*workerapi.StopResponse, error) {
-	if request == nil {
-		return nil, fmt.Errorf("stop request is required")
-	}
 	if err := validateRunID(request.RunId); err != nil {
 		return nil, err
 	}
@@ -185,9 +176,6 @@ func (generator *Generator) Stop(ctx context.Context, request *workerapi.StopReq
 }
 
 func (generator *Generator) Status(_ context.Context, request *workerapi.StatusRequest) (*workerapi.StatusResponse, error) {
-	if request == nil {
-		return nil, fmt.Errorf("status request is required")
-	}
 	if err := validateRunID(request.RunId); err != nil {
 		return nil, err
 	}
@@ -199,7 +187,7 @@ func (generator *Generator) Status(_ context.Context, request *workerapi.StatusR
 		return nil, fmt.Errorf("unknown run_id %q", request.RunId)
 	}
 
-	response := &workerapi.StatusResponse{
+	return &workerapi.StatusResponse{
 		RunId:            generator.runID,
 		State:            generator.state,
 		ElapsedNanos:     generator.elapsedLocked().Nanoseconds(),
@@ -207,15 +195,12 @@ func (generator *Generator) Status(_ context.Context, request *workerapi.StatusR
 		Stdout:           generator.result.Stdout,
 		Stderr:           generator.result.Stderr,
 		FinishedUnixNano: unixNano(generator.finished),
-	}
-	if generator.result.Err != nil {
-		response.Error = generator.result.Err.Error()
-	}
-	return response, nil
+		Error:            errorText(generator.result.Err),
+	}, nil
 }
 
 func (generator *Generator) stopResponseLocked() *workerapi.StopResponse {
-	response := &workerapi.StopResponse{
+	return &workerapi.StopResponse{
 		RunId:            generator.runID,
 		State:            generator.state,
 		ElapsedNanos:     generator.elapsedLocked().Nanoseconds(),
@@ -223,11 +208,15 @@ func (generator *Generator) stopResponseLocked() *workerapi.StopResponse {
 		Stdout:           generator.result.Stdout,
 		Stderr:           generator.result.Stderr,
 		FinishedUnixNano: unixNano(generator.finished),
+		Error:            errorText(generator.result.Err),
 	}
-	if generator.result.Err != nil {
-		response.Error = generator.result.Err.Error()
+}
+
+func errorText(err error) string {
+	if err == nil {
+		return ""
 	}
-	return response
+	return err.Error()
 }
 
 func (generator *Generator) elapsedLocked() time.Duration {

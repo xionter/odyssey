@@ -44,10 +44,11 @@ func completeResult(start time.Time, total int64, tps, latency float64) models.B
 func TestSaveResultAtomic(t *testing.T) {
 	r, ctx := resultRepository(t)
 	start := time.Now().UTC().Truncate(time.Microsecond)
-	id := uuid.New()
-	if err := r.CreateRun(ctx, models.BenchmarkRun{ID: id, Scenario: "pgbench", Status: "running", StartedAt: &start}); err != nil {
+	ids, err := r.CreateRuns(ctx, models.BenchmarkRun{RunGroupID: uuid.New(), Scenario: "pgbench", Status: "running"}, []string{"agent"})
+	if err != nil {
 		t.Fatal(err)
 	}
+	id := ids[0]
 	t.Cleanup(func() { _, _ = r.pool.Exec(context.Background(), "DELETE FROM benchmark_runs WHERE id = $1", id) })
 	original := completeResult(start, 100, 10, 2)
 	if err := r.SaveResult(ctx, id, original); err != nil {

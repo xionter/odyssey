@@ -20,14 +20,7 @@ type BenchmarkRun struct {
 	CommitHash         *string
 	Scenario           string
 	Status             string
-	PgbenchVersion     *string
 	PgbenchArgs        map[string]any
-	Config             map[string]any
-	Stand              map[string]any
-	StartedAt          *time.Time
-	FinishedAt         *time.Time
-	CreatedAt          time.Time
-	ErrorMessage       *string
 }
 
 type BenchmarkRunResult struct {

@@ -36,8 +36,8 @@ func TestRunThroughGRPCServer(t *testing.T) {
 		t.Fatalf("idle generator must be reachable: %v", err)
 	}
 
-	result, err := Run(context.Background(), workerapi.NewLoadGeneratorClient(connection), RunRequest{
-		RunID:        "integration-run",
+	generator.RunID = "integration-run"
+	results, err := RunMany(context.Background(), []Generator{generator}, RunRequest{
 		Scenario:     "pgbench",
 		Host:         "127.0.0.1",
 		Port:         6432,
@@ -51,6 +51,7 @@ func TestRunThroughGRPCServer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
+	result := results[0].Result
 	if result.State != "finished" || result.ExitCode != 0 || result.Stdout == "" {
 		t.Fatalf("unexpected result: %+v", result)
 	}
