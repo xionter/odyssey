@@ -19,13 +19,14 @@ func checkHistory(report *Report, history []Group) error {
 	for i, group := range all {
 		values[i] = group.TPS
 	}
+	minSegment := min(len(history), len(report.Candidate))
 	penalty := 3 * math.Log(float64(len(values)))
-	changes, err := EDPELT(values, minGroups, penalty)
+	changes, err := EDPELT(values, minSegment, penalty)
 	if err != nil {
 		return err
 	}
 
-	result := &HistoryResult{History: history, Changes: changes, MinSegment: minGroups, Penalty: penalty, Verdict: "no_change_detected"}
+	result := &HistoryResult{History: history, Changes: changes, MinSegment: minSegment, Penalty: penalty, Verdict: "no_change_detected"}
 	report.EDPELT = result
 	report.Verdict = "no_regression"
 	report.Reason = "ED-PELT detected no change"

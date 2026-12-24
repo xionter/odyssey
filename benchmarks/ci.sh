@@ -40,6 +40,24 @@ cleanup() {
   fi
   rmdir "$scratch"
 }
+
+compare_with_baseline() {
+  if [ -z "${BASELINE_IDS:-}" ]; then
+    echo 'BASELINE_IDS is not set, comparison skipped'
+    return
+  fi
+  code=0
+  ../bin/baseline-analysis -baseline "$BASELINE_IDS" \
+    -candidate "$(cat "$run_dir/bench/ids")" \
+    -threshold-percent "${THRESHOLD_PERCENT:-10}" \
+    -database-url "$RESULTS_DATABASE_URL" \
+    -output "$run_dir/comparison.json" || code=$?
+  if [ "$code" -ge 4 ]; then
+    exit "$code"
+  fi
+  cat "$run_dir/comparison.json"
+}
+
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -64,6 +82,7 @@ while kill -0 "$odyssey_pid" 2>/dev/null && [ "$attempt" -lt 30 ]; do
     -c 'SELECT 1' > "$run_dir/readiness.log" 2>&1 &&
     kill -0 "$odyssey_pid" 2>/dev/null; then
     sh bench.sh ci "$commit" "$run_dir/bench"
+    compare_with_baseline
     exit 0
   fi
   attempt=$((attempt + 1))

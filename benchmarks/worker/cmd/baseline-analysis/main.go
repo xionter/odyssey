@@ -123,16 +123,16 @@ func compare(options options) (result, error) {
 	if err != nil {
 		return result{}, fmt.Errorf("load candidate: %w", err)
 	}
-	history, err := repository.LoadHistory(ctx, candidate[0])
-	if err != nil {
-		return result{}, fmt.Errorf("load history: %w", err)
-	}
-	baseline := latestCommit(history)
+	var baseline, history []analysis.Group
 	if len(options.baseline) > 0 {
 		baseline, err = repository.LoadChronologicalGroups(ctx, options.baseline)
-		if err != nil {
-			return result{}, fmt.Errorf("load baseline: %w", err)
-		}
+		history = baseline
+	} else {
+		history, err = repository.LoadHistory(ctx, candidate[0])
+		baseline = latestCommit(history)
+	}
+	if err != nil {
+		return result{}, fmt.Errorf("load baseline: %w", err)
 	}
 
 	report, err := analysis.Compare(baseline, candidate, history, options.threshold)
